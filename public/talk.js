@@ -28,6 +28,9 @@ export async function say(text, { voice, rate = 1 } = {}) { // resolves true whe
 }
 
 // ---------- ears ----------
+export async function allowed(onChange) { // the permission for this site: 'granted', 'prompt', 'denied' or '' when the browser does not tell
+  try { const p = await navigator.permissions.query({ name: 'microphone' }); if (onChange) p.onchange = () => onChange(p.state); return p.state; } catch { return ''; }
+}
 let live = null;
 export const listening = () => !!live;
 export const finish = () => live?.stop('done'); // the owner tapped: use what was said so far
@@ -35,7 +38,7 @@ export const drop = () => live?.stop('drop');
 const kind = () => ['audio/webm;codecs=opus', 'audio/mp4', 'audio/webm', 'audio/ogg;codecs=opus'].find(t => { try { return MediaRecorder.isTypeSupported(t); } catch { return false; } });
 export async function record({ onLevel = () => {}, onState = () => {}, quiet = 1100, first = 7500, max = 15000 } = {}) { // -> {audio} | {nothing} | {error}
   drop(); let why = null, end; const over = new Promise(r => (end = r)), me = live = { stop: r => { if (!why) { why = r; end(); } } }; session('play-and-record'); let st;
-  try { st = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }); } catch (e) { if (live === me) live = null; return { error: e?.name === 'NotAllowedError' || e?.name === 'SecurityError' ? 'blocked' : e?.name === 'NotFoundError' ? 'none' : 'busy' }; }
+  try { st = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }); } catch (e) { if (live === me) live = null; const no = e?.name === 'NotAllowedError' || e?.name === 'SecurityError', site = no ? await allowed() : ''; return { error: !no ? (e?.name === 'NotFoundError' ? 'none' : 'busy') : /system/i.test(e.message) ? 'phone' : /dismiss/i.test(e.message) ? 'dismissed' : site === 'denied' ? 'site' : site === 'granted' ? 'phone' : 'blocked', detail: `${e?.name}: ${e?.message}` }; }
   const close = () => { try { src?.disconnect(); } catch {} st.getTracks().forEach(t => t.stop()); if (live === me) live = null; }; let src, an;
   if (why) { close(); return { nothing: true }; }
   let rec; const parts = []; try { const m = kind(); rec = new MediaRecorder(st, m ? { mimeType: m, audioBitsPerSecond: 64000 } : {}); rec.ondataavailable = e => e.data.size && parts.push(e.data); rec.start(250); } catch { close(); return { error: 'busy' }; }

@@ -547,7 +547,7 @@ const canHear = () => window.SpeechRecognition || window.webkitSpeechRecognition
 const SAY = ['Give me a summary', 'What is due this week?', 'Who owes me the most?', 'Do I have enough money in the bank?', 'Mark cheque 4521 as cleared', 'Scan a cheque', 'Add a cheque from City Shoe Shop, 1 lakh 25 thousand, due 5 January', 'How do I turn on alerts?'];
 const examples = () => (S.form ? '<p class="sm mut ex">Say: “amount 45 thousand”, “date 5 January”, “number 4521”, “from City Shoe Shop”, “save”.</p>' : `<div class="scroll ex">${SAY.map(t => `<button class="chip" data-a="saythis" data-v="${esc(t)}">${esc(t)}</button>`).join('')}</div>`);
 const askButtons = () => '<div class="row" style="margin:12px 0 0"><button class="btn plain" data-a="vno">No</button><button class="btn" data-a="vyes">Yes</button></div>';
-const HINT = { idle: 'Tap to talk', hear: 'Listening', blind: 'Speak, then tap when you finish', think: 'One moment', talk: 'Tap to interrupt' };
+const HINT = { idle: 'Tap to talk', wait: 'If your phone asks, tap Allow', hear: 'Listening', blind: 'Speak, then tap when you finish', think: 'One moment', talk: 'Tap to interrupt' };
 function closeVoice() { vt++; hands = false; Talk.drop(); Talk.hush(); S.ask = S.pend = null; const v = $('#voice'); if (v) { v.remove(); S.chat = []; } }
 function panel() {
   let v = $('#voice'); if (v) return v; S.chat = []; v = document.createElement('section'); v.id = 'voice'; v.setAttribute('aria-label', 'CORDO assistant');
@@ -559,20 +559,32 @@ function mood(m) { const v = $('#voice'); if (!v) return; v.dataset.m = m; v.que
 function line(html, me) { const v = panel(); S.chat.push(`<p class="${me ? 'mine' : 'bot'}">${html}</p>`); S.chat = S.chat.slice(-8); const l = v.querySelector('.vlog'); l.innerHTML = S.chat.join(''); l.scrollTop = l.scrollHeight; }
 function voiceBox(msg, extra = '') { const v = panel(); if (msg) { v.querySelector('.vh').textContent = plainText(A1.shown(msg)); } v.querySelector('.vex').innerHTML = extra; return v; }
 async function answer(html, extra = '', say, o = {}) { // shows it, speaks it, then listens again while the conversation is on
-  const me = ++vt; Talk.drop(); const v = panel(); line(A1.shown(html)); v.querySelector('.vex').innerHTML = extra; S.memo.text = o.keep ? S.memo.text : plainText(html); mood('talk');
+  const me = ++vt; Talk.drop(); const v = panel(); line(A1.shown(html)); const vx = v.querySelector('.vex'); vx.innerHTML = extra; vx.scrollTop = 0; S.memo.text = o.keep ? S.memo.text : plainText(html); mood('talk');
   const words = A1.spoken(plainText(say || html)); if (store.get('cq_quiet')) await wait(500); else await Talk.say(words, { voice: store.get('cq_voice'), rate: store.get('cq_rate') || 1 });
   if (me !== vt || !$('#voice')) return; if (o.end) { await wait(250); if (me === vt) closeVoice(); return; } if (hands && !document.hidden && !scanBox.open) { await wait(180); if (me === vt) return listen(true); } mood('idle');
 }
+let watching = false;
+const watchMic = () => { if (watching) return; watching = true; Talk.allowed(st => { if (st === 'granted' && $('#voice') && $('#voice').dataset.m === 'idle' && !document.hidden) { S.chat = []; $('#voice .vex').innerHTML = ''; answer('Thank you. I can hear you now. What do you need?'); hands = true; } }); };
 async function listen(auto) {
-  const v = panel(), m = v.dataset.m; if (!auto) { buzz(8); Talk.unlock(); missed = 0; } if (m === 'hear' || m === 'blind') { if (!auto) Talk.finish(); return; } if (m === 'think') return;
+  watchMic();
+  const v = panel(), m = v.dataset.m; if (!auto) { buzz(8); Talk.unlock(); missed = 0; } if (m === 'hear' || m === 'blind') { if (!auto) Talk.finish(); return; } if (m === 'think' || (m === 'wait' && !auto)) return;
   Talk.hush(); hands = true; const me = ++vt; if (!S.chat.length && !v.querySelector('.vex').innerHTML) v.querySelector('.vex').innerHTML = examples();
   if (!S.d.talk || !Talk.canRecord() || S.srOnly) return srWorks() ? browserEar(me) : typeOnly(S.d.talk || DEMO ? 'I can speak, but I cannot listen here. Please type to me.' : 'Listening is not switched on in Cloudflare yet. Please type to me.');
-  mood('hear'); const r = await Talk.record({ onLevel: x => v.style.setProperty('--lv', x.toFixed(2)), onState: s => me === vt && mood(s === 'blind' ? 'blind' : 'hear') }); if (me !== vt || !$('#voice')) return;
-  if (r.error) { hands = false; return answer(r.error === 'blocked' ? `The microphone is not allowed for this app yet. ${isIOS ? 'Open the iPhone Settings, then Safari, then Microphone, and choose Allow. Then close this app fully and open it again.' : 'Press the lock or settings icon next to the address, or open the app info on your phone, and allow the microphone.'}` : r.error === 'none' ? 'I can\'t find a microphone on this device.' : 'Another app is using the microphone. Close it, and tap me again.'); }
+  mood('wait'); const r = await Talk.record({ onLevel: x => v.style.setProperty('--lv', x.toFixed(2)), onState: s => me === vt && mood(s === 'blind' ? 'blind' : 'hear') }); if (me !== vt || !$('#voice')) return;
+  if (r.error) { hands = false; console.warn(r.detail); return micHelp(r); }
   if (r.nothing) { if (!r.dropped) { hands = false; mood('idle'); if (!auto) voiceBox('I did not hear you. Tap and try again', examples()); } return; }
   mood('think'); let t; try { t = (await api('hear', 'POST', r.audio, 'text/plain')).text; } catch (e) { if (me !== vt) return; if (e.status === 401) return start(); if (e.status === 429 || e.status === 409 || e.status === 502) { if (srWorks()) { S.srOnly = true; return answer('Please say that once more.'); } } hands = false; return answer(esc(e.message)); }
   if (me !== vt) return; if (!t) { if (++missed > 1) { hands = false; return answer('I still can\'t hear you clearly. Move closer to the phone, and tap me again.'); } return answer('Sorry, I did not catch that. Say it again.'); }
   missed = 0; return obey([t]);
+}
+const HOST = location.host;
+function micHelp({ error, detail }) { S.chat = []; // says exactly which permission is missing, and how to give it
+  const steps = a => `<ol class="how">${a.map(x => `<li>${x}</li>`).join('')}</ol><p class="sm mut" style="margin:10px 0 0">Until then, tap the box below and use the microphone on your keyboard. I will still answer aloud.</p><div class="row" style="margin-top:12px"><button class="btn" data-a="miccheck">Check again</button></div><p class="sm mut" style="margin:10px 0 0">${esc(detail || '')}</p>`;
+  if (error === 'none') return answer('I can\'t find a microphone on this device.'); if (error === 'busy') return answer('Another app is using the microphone. End any call or recording, and tap me again.', steps(['End calls, recordings and voice messages.', 'Close this app fully and open it again.']));
+  if (error === 'dismissed') return answer('The question was closed before you chose Allow. Tap Check again, and then tap Allow.', steps(['Tap <b>Check again</b>.', 'When the phone asks, tap <b>Allow</b>.']));
+  if (isIOS) return answer('The iPhone is blocking the microphone for this app. The steps are on the screen.', steps(['Open iPhone <b>Settings</b>, then <b>Apps</b>, then <b>Safari</b>, then <b>Microphone</b>.', 'Choose <b>Allow</b>.', 'Close this app fully and open it again.']));
+  if (error === 'phone') return answer('This site is allowed, but the phone is not giving the microphone to Chrome. The steps are on the screen.', steps(['Open phone <b>Settings</b>, <b>Apps</b>, <b>Chrome</b>, <b>Permissions</b>, <b>Microphone</b>.', 'Choose <b>Allow only while using the app</b>.', 'In phone Settings, search <b>Microphone access</b> and make sure it is on.', 'Close Chrome and this app fully, and open the app again.']));
+  return answer('Chrome is blocking the microphone for this one site. The steps are on the screen.', steps(['Open <b>Chrome</b>, tap <b>⋮</b>, then <b>Settings</b>.', 'Tap <b>Site settings</b>, then <b>Microphone</b>.', `Under Blocked, tap <b>${esc(HOST)}</b> and choose <b>Allow</b>.`, 'Close this app fully and open it again.']));
 }
 const typeOnly = msg => { hands = false; line(esc(msg)); voiceBox('', examples()); mood('idle'); $('#voice input').focus(); };
 function browserEar(me) { // Chrome on Android can also listen by itself; used when Cloudflare cannot
@@ -690,7 +702,7 @@ const A = {
   status: e => busy(e, () => setStatus(byId(e.dataset.id), e.dataset.s)), give: e => giveForm(byId(e.dataset.id)),
   edit: e => { const c = byId(e.dataset.id); chequeForm({ id: c.id, dir: c.dir, values: c }); },
   del: e => busy(e, () => removeCheque(e.dataset.id)),
-  voice: () => listen(), listen: () => listen(), voicepick: () => pickVoice(), voicetry: () => { Talk.unlock(); Talk.say('Hello. I am CORDO. You have two cheques due this week.', { voice: store.get('cq_voice'), rate: store.get('cq_rate') || 1 }); }, rate: e => { store.set('cq_rate', +e.dataset.v); A.voicetry(); render(); }, hush: () => closeVoice(), saythis: e => { Talk.unlock(); vt++; Talk.drop(); obey([e.dataset.v]); }, vyes: () => { vt++; Talk.drop(); Talk.hush(); obey(['yes']); }, vno: () => { vt++; Talk.drop(); Talk.hush(); obey(['no']); },
+  voice: () => listen(), listen: () => listen(), miccheck: () => { mood('idle'); listen(); }, voicepick: () => pickVoice(), voicetry: () => { Talk.unlock(); Talk.say('Hello. I am CORDO. You have two cheques due this week.', { voice: store.get('cq_voice'), rate: store.get('cq_rate') || 1 }); }, rate: e => { store.set('cq_rate', +e.dataset.v); A.voicetry(); render(); }, hush: () => closeVoice(), saythis: e => { Talk.unlock(); vt++; Talk.drop(); obey([e.dataset.v]); }, vyes: () => { vt++; Talk.drop(); Talk.hush(); obey(['yes']); }, vno: () => { vt++; Talk.drop(); Talk.hush(); obey(['no']); },
   boxes: () => { const o = S.form; closeSheet(); showBoxes(o.scan, o); }, boxok: e => busy(e, boxesDone), cropok: e => busy(e, cropDone), turn: () => showCrop(turned(S.crop.c, 1), true), lens: () => { const l = lenses(); zoomTo(l[(l.findIndex(z => Math.abs(z - zoomNow) < .05) + 1) % l.length]); }, which: e => { const i = +e.dataset.i; S.crop.touched = true; S.crop.at = i; S.crop.q = S.crop.found[i].q; drawCrop(); },
   photo: () => $('#homef').click(), askai: e => askAI(e),
   dup: e => busy(e, () => saveCheque(sheet.querySelector('form'), e.dataset.go, true)),
