@@ -2,6 +2,7 @@
 import { cleanCheque, cleanSettings, DEFAULT_SETTINGS, NEXT, firstStatus, STATUS, localNow, mins, planAlerts, readScan, validDate, sameBank } from '../public/logic.js';
 import { newVapid, sendPush, allowedEndpoint } from './push.js';
 import { askGemini } from './scan.js';
+import { canAssist, hear, understand } from './assist.js';
 
 const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)`,
@@ -52,7 +53,7 @@ async function state(env) {
     all(env, 'SELECT substr(endpoint,-24) AS tail, device, created, ok_at AS okAt FROM subs ORDER BY created DESC'), getMeta(env, 'beat'),
     all(env, `SELECT at, payload, state FROM outbox ORDER BY id DESC LIMIT 15`),
   ]);
-  return { cheques: ch, accounts: ac, settings: s, pushKey: vapid.pub, devices: subs, beat, ai: !!env.GEMINI_API_KEY, now: localNow(),
+  return { cheques: ch, accounts: ac, settings: s, pushKey: vapid.pub, devices: subs, beat, ai: !!env.GEMINI_API_KEY, talk: canAssist(env), now: localNow(),
     sent: sent.map(x => { const p = JSON.parse(x.payload).notification; return { at: x.at, title: p.title, state: x.state }; }) };
 }
 
@@ -175,6 +176,17 @@ async function api(req, env) {
     const r = await askGemini(env, b64);
     if (r.error) throw new Bad(r.error, 502);
     return json(readScan(r.data, await accounts(env), day));
+  }
+
+  // the talking assistant: a short recording in, words out; and help with sentences the app did not understand
+  if ((p === 'hear' || p === 'assist') && M === 'POST') {
+    if (!canAssist(env)) throw new Bad('Listening is not switched on in Cloudflare yet.', 409);
+    const day = localNow().date, use = (await getMeta(env, 'talks')) || {}, n = use.day === day ? use.n : 0; if (n >= 1200) throw new Bad('That is a lot of talking for one day. Please type, or try again tomorrow.', 429);
+    const names = [...new Set((await all(env, 'SELECT party, given_to AS g FROM cheques WHERE deleted=0 ORDER BY updated DESC LIMIT 200')).flatMap(c => [c.party, c.g]).filter(Boolean))].slice(0, 40); let r;
+    if (p === 'hear') { const b64 = await req.text(); if (b64.length < 2000 || b64.length > 1.4e6 || !/^[A-Za-z0-9+/]+={0,2}$/.test(b64)) throw new Bad('That recording could not be used. Try again.'); await setMeta(env, 'talks', { day, n: n + 1 }).run(); r = await hear(env, b64, names); }
+    else { const b = await body(), text = String(b.text || '').trim().slice(0, 300); if (!text) throw new Bad('Say something first.'); await setMeta(env, 'talks', { day, n: n + 1 }).run(); r = await understand(env, text, String(b.before || '').slice(0, 300), names); }
+    if (r.error === 'limit') throw new Bad('The free listening time for today is used up. It starts again at 5:30 in the morning. You can still type to me.', 429); if (r.error) throw new Bad(p === 'hear' ? 'I could not hear that. Please try again.' : 'I did not understand that.', 502);
+    return json(r);
   }
 
   let m;
