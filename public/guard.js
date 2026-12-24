@@ -1,4 +1,4 @@
-// CORDO Cheque :: guard.js  The app lock on this phone: PIN, fingerprint or face, automatic locking, and an encrypted copy of the cheque list.
+// CORDO Cheque :: guard.js  The app lock on this phone, only when the owner turns it on: PIN, fingerprint or face, automatic locking, and an encrypted copy of the cheque list.
 import { api as raw, DEMO } from './api.js';
 
 const te = new TextEncoder(), td = new TextDecoder();
@@ -17,9 +17,12 @@ export const FACE = /iPhone|iPad/.test(navigator.userAgent) ? 'Face ID or Touch 
 
 export function makeGuard({ esc, ic, buzz, move, store, blur, signedOut }) {
   const box = document.createElement('dialog'), cover = document.createElement('div'); box.id = 'lock'; box.setAttribute('aria-label', 'App lock'); cover.id = 'cover'; cover.popover = 'manual'; cover.innerHTML = '<img src="/icons/icon.svg" alt="">'; document.body.append(box, cover); box.addEventListener('cancel', e => e.preventDefault());
-  let ck = null, busyNow = null, done = null, digits = '', mode = '', hid = 0, last = Date.now(), away = 0, opening = null; const veil = v => { cover.classList.toggle('on', v); try { v ? cover.showPopover() : cover.hidePopover(); } catch {} }; const G = { get on() { return !!store.get('cq_lock'); }, get unlocked() { return !!ck && !(busyNow && mode === 'enter'); }, get typing() { return digits.length > 0 || mode === 'make'; } };
+  let ck = null, busyNow = null, done = null, digits = '', mode = '', hid = 0, last = Date.now(), away = 0, opening = null; const veil = v => { cover.classList.toggle('on', v); try { v ? cover.showPopover() : cover.hidePopover(); } catch {} }; const G = { get on() { return store.get('cq_lock')?.v === 2; }, get unlocked() { return !!ck && !(busyNow && mode === 'enter'); }, get typing() { return digits.length > 0 || mode === 'make'; } };
   const setCk = async s => { ck = await crypto.subtle.importKey('raw', unurl(s), 'AES-GCM', false, ['encrypt', 'decrypt']); };
-  // ---------- the phone's own copy, unreadable without the PIN ----------
+  // without a lock, the copy is still encrypted, with a key this phone keeps to itself
+  const own = () => new Promise(ok => { try { const r = indexedDB.open('cordo', 1); r.onupgradeneeded = () => r.result.createObjectStore('k'); r.onerror = () => ok(null); r.onsuccess = () => { const db = r.result, g = db.transaction('k').objectStore('k').get('own'); g.onerror = () => ok(null); g.onsuccess = async () => { if (g.result) return ok(g.result); try { const k = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']), t = db.transaction('k', 'readwrite'); t.objectStore('k').put(k, 'own'); t.oncomplete = () => ok(k); t.onerror = () => ok(null); } catch { ok(null); } }; }; } catch { ok(null); } });
+  G.ready = async () => { if (!G.on && !ck && !DEMO) { if (store.get('cq_lock')) G.wipe(); ck = await own(); } };
+  // ---------- the phone's own copy ----------
   G.save = async (k, v) => { if (DEMO) return; if (v === null) return localStorage.removeItem(k + ':x'); if (ck) try { localStorage.setItem(k + ':x', await seal(ck, te.encode(JSON.stringify(v)))); } catch {} };
   G.read = async k => { try { const s = localStorage.getItem(k + ':x'); return s && ck ? JSON.parse(td.decode(await unseal(ck, s))) : null; } catch { return null; } };
   G.wipe = () => { ck = null; for (const k of Object.keys(localStorage)) if (k.endsWith(':x') || ['cq_lock', 'cq_last', 'cq_brain'].includes(k)) localStorage.removeItem(k); };
@@ -61,20 +64,21 @@ export function makeGuard({ esc, ic, buzz, move, store, blur, signedOut }) {
   }
   /** Locks the screen; the promise ends when the app is open again. */
   G.lock = info => {
-    if (busyNow) return busyNow; const L = store.get('cq_lock'); if (info?.salt && L?.salt !== info.salt) store.set('cq_lock', { mins: 1, ...L, salt: info.salt, w: undefined, bio: !!info.bio });
+    if (busyNow) return busyNow; const L = store.get('cq_lock'); if (info?.salt && L?.salt !== info.salt) store.set('cq_lock', { mins: 1, ...L, v: 2, salt: info.salt, w: undefined, bio: !!info.bio });
     if (!store.get('cq_lock')) return Promise.resolve(); blur(); busyNow = new Promise(r => (done = r)); mode = 'enter'; full = tryPin; paint('CORDO Cheque', 'Enter your PIN', ['forgot', 'Forgot PIN']); if (store.get('cq_lock').bio && !document.hidden) setTimeout(() => { mode === 'enter' && !digits && bio(true); }, 350); return busyNow;
   };
   const weak = p => /^(\d)\1{5}$/.test(p) || '01234567890123456789'.includes(p) || '98765432109876543210'.includes(p) || /^(\d\d)\1\1$|^(\d{3})\2$/.test(p);
   /** Choose a PIN (first time, or a change), then offer the fingerprint. */
   G.setup = async old => {
-    let r; busyNow = new Promise(f => (done = f)); mode = 'make'; const p = busyNow, next = title => new Promise(f => { full = f; paint(...title); });
-    for (;;) { const a = await next([old ? 'New PIN' : 'Choose a PIN', '6 numbers. You will use it to open the app.']); if (weak(a)) { paint('Choose a PIN', ''); bad('Too easy to guess. Choose another.'); await new Promise(z => setTimeout(z, 1100)); continue; } const b = await next(['Type it again', 'To be sure']); if (a !== b) { bad('Not the same. Start again.'); await new Promise(z => setTimeout(z, 1100)); continue; }
-      say('Saving'); const salt = newSalt(), K = await split(a, salt); try { r = await raw('lock', 'POST', { salt, key: K.key, old }); } catch (e) { if (e.status === 401) { out('Please sign in again.'); return; } bad(e.message); await new Promise(z => setTimeout(z, 1600)); if (old) { finish(); throw e; } continue; }
-      await setCk(r.ck); const L = store.get('cq_lock'); store.set('cq_lock', { mins: 1, bio: false, ...L, salt, w: await seal(K.wrap, te.encode(r.ck)), bad: 0 }); break; }
+    let r; busyNow = new Promise(f => (done = f)); mode = 'make'; const p = busyNow, next = title => new Promise(f => { full = f; paint(...title, ['skip', 'Cancel']); }), stop = () => { finish(); return false; };
+    for (;;) { const a = await next([old ? 'New PIN' : 'Choose a PIN', '6 numbers. You will use it to open the app.']); if (a === 'skip') return stop(); if (weak(a)) { paint('Choose a PIN', ''); bad('Too easy to guess. Choose another.'); await new Promise(z => setTimeout(z, 1100)); continue; } const b = await next(['Type it again', 'To be sure']); if (b === 'skip') return stop(); if (a !== b) { bad('Not the same. Start again.'); await new Promise(z => setTimeout(z, 1100)); continue; }
+      say('Saving'); const salt = newSalt(), K = await split(a, salt); try { r = await raw('lock', 'POST', { salt, key: K.key, old }); } catch (e) { if (e.status === 401) { out('Please sign in again.'); return false; } bad(e.message); await new Promise(z => setTimeout(z, 1600)); if (old || e.offline) { finish(); throw e; } continue; }
+      await setCk(r.ck); const L = store.get('cq_lock'); store.set('cq_lock', { mins: 1, bio: false, ...L, v: 2, salt, w: await seal(K.wrap, te.encode(r.ck)), bad: 0 }); break; }
     if (!old && await G.canBio()) { full = null; box.innerHTML = `<div class="lk"><span class="bigi">${ic('finger')}</span><h1>Open it faster</h1><p class="ls">Use your ${FACE} instead of the PIN.</p><div class="stack" style="width:100%;margin-top:26px"><button class="btn" data-k="yes">Turn on ${FACE}</button><button class="btn plain" data-k="skip">Not now</button></div></div>`;
       for (;;) { const a = await new Promise(f => (full = f)); if (a === 'skip') break; try { await G.addBio(); break; } catch (e) { say(e.status ? e.message : 'It was not turned on. Try again, or choose Not now.'); } } }
-    finish(); return p;
+    finish(); await p; return true;
   };
+  G.off = async key => { await raw('lock', 'DELETE', { old: key }); localStorage.removeItem('cq_lock'); ck = null; await G.ready(); };
   G.oldPin = () => new Promise(f => { // asked again before the PIN is changed
     if (busyNow) return f(null); busyNow = new Promise(r => (done = r)); mode = 'old'; const L = store.get('cq_lock');
     const check = async d => { if (d === 'skip') { finish(); return f(null); } full = null; const k = await split(d, L.salt); try { await unseal(k.wrap, L.w); } catch { full = check; return bad('That is not your PIN.'); } const r = done; done = busyNow = null; mode = ''; r(); f(k.key); };

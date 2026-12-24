@@ -71,7 +71,7 @@ function offline(m) { blank(); app.innerHTML = `<div class="gate"><h1>Can't conn
 
 async function start() {
   if (mustInstall()) return installGuide();
-  if (sheet.open) sheet.close(); if (!DEMO && G.on && !G.unlocked) { await G.lock(); if (!G.on) return; }
+  if (sheet.open) sheet.close(); if (!DEMO) { if (G.on && !G.unlocked) { await G.lock(); if (!G.on) return; } else await G.ready(); }
   S.d = G.unlocked ? await G.read('cq_last') : null;
   if (S.d) { // open at once with what this phone already has, then refresh quietly
     S.wait ??= await G.read('cq_wait') || []; addWaiting(); render(); const go = afterOpen(true); await load(); await go; return S.d && !S.off ? readSub() : undefined;
@@ -80,8 +80,8 @@ async function start() {
   if (h.signedIn) return ready(h.lock);
   G.wipe(); gate(h);
 }
-async function ready(lock) { // signed in: make sure the app has its PIN, then open
-  if (!DEMO && !G.unlocked) { blank(); app.innerHTML = ''; if (lock) await G.lock(lock); else await G.setup(); if (!G.unlocked) return; store.set('cq_last', null); store.set('cq_brain', null); }
+async function ready(lock) { // signed in: open the app, through its lock if the owner turned one on
+  if (!DEMO) { if (lock && !G.on) { blank(); app.innerHTML = ''; await G.lock(lock); if (!G.on) return; } else await G.ready(); store.set('cq_last', null); store.set('cq_brain', null); }
   await load(); await afterOpen();
 }
 const mustInstall = () => !installed() && !DEMO; // the app opens only when it is installed, never inside a browser
@@ -274,8 +274,8 @@ function settings() {
   ${S.d.sent.length ? `<div class="card"><h2>Last alerts</h2><ul class="ev" style="margin-top:6px">${S.d.sent.slice(0, 6).map(x => `<li><span>${esc(x.title)}</span><span class="mut" style="white-space:nowrap">${{ sent: 'Sent', wait: 'Sending', failed: 'Failed', gone: 'Phone removed' }[x.state]} ${new Date(x.at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: L.TZ })}</span></li>`).join('')}</ul></div>` : ''}
   </div><div class="sec"><h2>My bank accounts</h2><button class="link" data-a="acct">Add</button></div>
   <div class="list">${S.d.accounts.map(a => { const o = S.d.cheques.filter(c => c.accountId === a.id && c.status === 'issued'); return `<button class="it" style="grid-template-columns:1fr auto" data-a="acct" data-id="${a.id}"><span class="w"><span class="b">${esc(a.name)}</span><span class="sm mut">${esc(a.bank)}${a.last4 ? ` ···${esc(a.last4)}` : ''}</span></span><span class="r"><span class="b n">${money(sum(o))}</span><span class="sm mut">${o.length} still to clear</span></span></button>`; }).join('') || '<div class="empty">Add the account you write cheques from.</div>'}</div>
-  <div class="sec"><h2>Security</h2></div><div class="list"><button class="it plainrow" data-a="security"><span class="dt in">${ic('shield')}</span><span class="w"><span class="b">Security</span><span class="sm mut">PIN, ${FACE}, phones, password</span></span><span class="r mut">${ic('right')}</span></button></div>
-  <div class="sec"><h2>Look</h2></div><div class="seg">${[['auto', 'Automatic'], ['light', 'Light'], ['dark', 'Dark']].map(([v, n]) => `<button data-a="theme" data-v="${v}" class="${(store.get('cq_theme') || 'auto') === v ? 'on' : ''}">${n}</button>`).join('')}</div>
+  <div class="sec"><h2>Security</h2></div><div class="list"><button class="it plainrow" data-a="security"><span class="dt in">${ic('shield')}</span><span class="w"><span class="b">Security</span><span class="sm mut">App lock, phones, password</span></span><span class="r mut">${ic('right')}</span></button></div>
+  <div class="sec"><h2>Look</h2></div><div class="seg">${[['light', 'Light'], ['dark', 'Dark'], ['auto', 'Automatic']].map(([v, n]) => `<button data-a="theme" data-v="${v}" class="${(store.get('cq_theme') || 'light') === v ? 'on' : ''}">${n}</button>`).join('')}</div>
   <div class="sec"><h2>More</h2></div><div class="stack"><button class="btn plain" data-a="csv">Download all cheques (Excel / CSV)</button>${DEMO ? '' : '<button class="btn plain" data-a="signout">Sign out</button>'}</div>`;
 }
 async function saveSettings(patch) { const old = S.d.settings, s = L.cleanSettings({ ...old, ...patch }); S.d.settings = s; render(); try { await api('settings', 'PUT', s); } catch (e) { S.d.settings = old; render(); toast(e.message); } }
@@ -283,12 +283,12 @@ async function saveSettings(patch) { const old = S.d.settings, s = L.cleanSettin
 // ---------- security ----------
 const agoText = t => { const n = Math.round((Date.now() - t) / 60000); return n < 6 ? 'active now' : n < 60 ? `${n} min ago` : n < 1440 ? `${Math.round(n / 60)} h ago` : L.fmtDate(L.localNow(t).date); };
 async function security() {
-  const lockCard = b => `<div class="card"><h2>App lock</h2>${b ? sw('bio', store.get('cq_lock')?.bio, `Open with ${FACE}`, 'Your PIN always works too') : ''}<p class="sm mut" style="margin-top:14px">Lock when I leave the app</p><div class="chips">${LOCKS.map(([n, t]) => `<button class="chip ${G.mins() === n ? 'on' : ''}" data-a="lockmins" data-n="${n}">${t}</button>`).join('')}</div><div class="row" style="margin-top:16px"><button class="btn plain" data-a="newpin">Change PIN</button><button class="btn soft" data-a="locknow">Lock now</button></div></div>`;
+  const lockCard = b => `<div class="card"><h2>App lock</h2>${sw('applock', G.on, 'Lock this app', 'Ask for a PIN when it opens')}${!G.on ? '</div>' : `${b ? sw('bio', store.get('cq_lock')?.bio, `Open with ${FACE}`, 'Your PIN always works too') : ''}<p class="sm mut" style="margin-top:14px">Lock when I leave the app</p><div class="chips">${LOCKS.map(([n, t]) => `<button class="chip ${G.mins() === n ? 'on' : ''}" data-a="lockmins" data-n="${n}">${t}</button>`).join('')}</div><div class="row" style="margin-top:16px"><button class="btn plain" data-a="newpin">Change PIN</button><button class="btn soft" data-a="locknow">Lock now</button></div></div>`}`;
   const draw = (b, d) => openSheet('Security', `<div class="stack">${lockCard(b)}${d ? `<div class="card"><h2>Phones signed in</h2><ul class="ev dev" style="margin-top:6px">${d.devices.map(x => `<li><span><b>${esc(x.device)}${x.me ? ' (this one)' : ''}</b><br><span class="mut">${[x.place, agoText(x.seen), x.alerts ? 'alerts on' : ''].filter(Boolean).map(esc).join(', ')}</span></span>${x.me ? '' : `<button class="link cbad" data-a="kick" data-id="${x.id}">Sign out</button>`}</li>`).join('')}</ul>${d.devices.length > 2 ? '<button class="btn bad" style="margin-top:10px" data-a="kick" data-id="others">Sign out all other phones</button>' : ''}<p class="sm mut" style="margin-top:10px">A phone you sign out also stops getting alerts.</p></div>
     <button class="btn plain" data-a="newpw">Change password</button><div class="card"><h2>What happened</h2><ul class="ev" style="margin-top:6px">${d.log.slice(0, 12).map(x => `<li><span>${esc(x.text)}<br><span class="mut">${esc(x.device)}</span></span><span class="mut" style="white-space:nowrap">${new Date(x.at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: L.TZ })}</span></li>`).join('') || '<li class="mut">Nothing yet</li>'}</ul></div>` : S.off ? note('', 'warn', 'Phones and password can be changed when you are online.') : '<div class="card"><i class="spin"></i></div>'}</div>`);
   const b = await G.canBio(); if (!sheet.querySelector('.dev')) draw(b); try { const d = await api('lock/devices'); if (sheet.open && !S.form && sheet.querySelector('h2')?.textContent === 'Security') { const y = sheet.scrollTop; draw(b, d); sheet.scrollTop = y; } } catch (e) { if (e.status === 401) return start(); if (!e.offline) toast(e.message); }
 }
-function theme(v) { if (v) store.set('cq_theme', v === 'auto' ? null : v); window.cqTheme?.(); }
+function theme(v) { if (v) store.set('cq_theme', v === 'light' ? null : v); window.cqTheme?.(); }
 // hold a cheque to see what you can do with it
 function quick(c) {
   const nx = L.NEXT[c.dir][c.status], b = (s, cls = 'plain') => (nx.includes(s) ? `<button class="btn ${cls}" data-a="${s === 'given' ? 'give' : 'status'}" data-s="${s}" data-id="${c.id}">${DO[s]}</button>` : '');
@@ -751,7 +751,7 @@ const shop = makeShop({ S, $, esc, money, ic, note, api, toast, busy, render: ()
 const testAll = async () => { const r = DEMO ? { sent: 1 } : await api('push/all', 'POST', {}); if (r.gone) load(); return [r.sent ? `Test sent to ${r.sent} phone${r.sent > 1 ? 's' : ''}.` : '', r.later ? `${r.later} more will get it in a few minutes.` : '', r.gone ? `${r.gone} old phone${r.gone > 1 ? 's' : ''} removed.` : '', r.failed ? `${r.failed} did not accept it. Try again later.` : ''].filter(Boolean).join(' '); };
 const A = {
   security: () => security(), theme: e => { theme(e.dataset.v); render(); }, lockmins: e => { G.mins(+e.dataset.n); buzz(6); e.parentNode.querySelectorAll('.chip').forEach(x => x.classList.toggle('on', x === e)); }, locknow: () => { closeSheet(); G.now(); },
-  newpin: async () => { const k = await G.oldPin(); if (!k) return; try { await G.setup(k); toast('PIN changed'); } catch (e) { toast(e.message); } }, newpw: () => openSheet('Change password', `<form data-f="newpw"><input type="text" name="username" value="owner" autocomplete="username" hidden><label class="f"><span>Your password now</span><input name="old" type="password" autocomplete="current-password" required></label><label class="f"><span>New password (10 or more characters)</span><input name="pw" type="password" autocomplete="new-password" minlength="10" required></label><p class="sm mut" style="margin:8px 2px 0">All other phones will be signed out.</p><p class="err" id="err" role="alert"></p><button class="btn" style="margin-top:14px">Save</button></form>`),
+  newpin: async () => { const k = await G.oldPin(); if (!k) return; try { if (await G.setup(k)) toast('PIN changed'); } catch (e) { toast(e.message); } }, newpw: () => openSheet('Change password', `<form data-f="newpw"><input type="text" name="username" value="owner" autocomplete="username" hidden><label class="f"><span>Your password now</span><input name="old" type="password" autocomplete="current-password" required></label><label class="f"><span>New password (10 or more characters)</span><input name="pw" type="password" autocomplete="new-password" minlength="10" required></label><p class="sm mut" style="margin:8px 2px 0">All other phones will be signed out.</p><p class="err" id="err" role="alert"></p><button class="btn" style="margin-top:14px">Save</button></form>`),
   kick: e => { const id = e.dataset.id; if (e.dataset.sure !== '1') { e.dataset.sure = '1'; e.textContent = 'Tap again to sign out'; return; } busy(e, async () => { const r = await api('lock/devices', 'DELETE', { id }); toast(`${r.n} signed out`); await security(); load(); }); },
   unwait: async e => { S.wait = S.wait.filter(b => b.id !== e.dataset.id); await G.save('cq_wait', S.wait.length ? S.wait : null); S.d.cheques = S.d.cheques.filter(c => c.id !== e.dataset.id); closeSheet(); render(); },
   testall: e => busy(e, async () => toast(await testAll())),  ...shop.A, s_show: e => { hands = false; closeVoice(); if (sheet.open) closeSheet(); if (S.tab !== e.dataset.t) goTab(e.dataset.t); if (e.dataset.id) setTimeout(() => shop.ready() && shop.openOne(e.dataset.id), 260); },
@@ -779,6 +779,7 @@ const A = {
   sw: e => {
     buzz(6);
     const k = e.dataset.k, on = e.getAttribute('aria-checked') !== 'true';
+    if (k === 'applock') return (async () => { try { if (on ? await G.setup() : await G.oldPin().then(async p => p && (await G.off(p), true))) { await G.save('cq_last', { ...S.d, cheques: S.d.cheques.filter(c => !c.wait), at: Date.now() }); await G.save('cq_wait', S.wait?.length ? S.wait : null); if (brain) await G.save('cq_brain', brain); toast(on ? 'App lock is on' : 'App lock is off'); } } catch (x) { toast(x.message); } if (S.d) security(); })();
     if (k === 'bio') { e.setAttribute('aria-checked', on); return busy(null, async () => { try { await (on ? G.addBio() : G.noBio()); toast(on ? `${FACE[0].toUpperCase() + FACE.slice(1)} is on` : 'Only the PIN is used now'); } catch (x) { e.setAttribute('aria-checked', !on); throw x.status ? x : new Error('It was not turned on. Please try again.'); } }); }
     if (k === 'quiet') { store.set('cq_quiet', on ? null : 1); return render(); }
     if (k.startsWith('form:')) { S.form.acPayee = on; return e.setAttribute('aria-checked', on); }
