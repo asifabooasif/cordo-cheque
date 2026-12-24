@@ -163,3 +163,22 @@ body:has(#voice) #toast{bottom:auto;top:calc(16px + env(safe-area-inset-top))}
 .bx{position:absolute;transform-origin:0 0;border:2.5px solid #ffd84d;border-radius:4px;box-shadow:0 0 0 1.5px rgba(0,0,0,.45);touch-action:none;cursor:move}.bx:before{content:"";position:absolute;inset:-12px}.bx.amount{border-color:#1fae7a}
 .bx b{position:absolute;left:14px;bottom:calc(100% + 5px);padding:1px 8px;border-radius:7px;font-size:13px;background:#ffd84d;color:#16162a}.bx.amount b{background:#5ee6b0}
 .bx i{position:absolute;width:20px;height:20px;margin:-10px;border-radius:50%;background:#fff;border:3px solid #16162a;touch-action:none;top:50%;z-index:1}.bx i:after{content:"";position:absolute;inset:-13px}.bx [data-g=l]{left:-10px}.bx [data-g=r]{left:calc(100% + 10px)}.bx [data-g=h]{left:50%;top:calc(100% + 9px)}
+/* the shop side: its own colour, so it is always clear which side is open */
+body.shopside{--ac:#0b6b63;--acs:#dff1ee}
+body.shopside nav .on{color:var(--ac)}
+.sides button{min-height:42px}
+.leaf.shop{background:linear-gradient(130deg,#06302d,#0b6b63 60%,#158a72)}
+.tot button.card,.four .card{text-align:left;font:inherit}.tot.three{margin-top:0}
+.four{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}.four .card{padding:12px 6px;text-align:center}.four b{display:block;font-size:22px}.four .sm{font-size:12.5px}
+.lines>.it+.it{border-top:1px solid var(--line)}
+.wrapt{white-space:normal!important}.it.news,.it.bar{grid-template-columns:1fr auto}
+.tags{display:flex!important;flex-wrap:wrap;gap:5px;margin-top:5px;white-space:normal!important}.tag{font-size:12.5px;font-weight:600;border-radius:8px;padding:2px 8px;background:var(--acs);color:var(--ac)}.tag.ok{background:var(--ins);color:var(--in)}.tag.warn{background:var(--givs);color:var(--giv)}.tag.bad{background:var(--bads);color:var(--bad)}
+.track{height:7px;border-radius:9px;background:#ececf1;margin-top:7px}.track i{display:block;height:7px;border-radius:9px;background:var(--ac)}
+.fc{display:block;width:100%;height:auto}.fl{fill:none;stroke:var(--ac);stroke-width:2;vector-effect:non-scaling-stroke;stroke-linejoin:round}.fa{fill:var(--acs)}.fz{stroke:#b9bac6;stroke-width:1;fill:none}.fd{fill:var(--ac);stroke:#fff;stroke-width:2}.fb{fill:var(--bad);stroke:#fff;stroke-width:2}.fx{display:flex;justify-content:space-between;margin-top:4px}
+.bh{display:flex;justify-content:space-between;align-items:baseline;gap:10px}.big{font-size:28px;font-weight:700;letter-spacing:-.02em;margin:4px 0 12px}
+.pin{margin-top:14px;text-align:center;padding:26px 20px}.pin h2{margin:12px 0 4px}.pin .inp{max-width:220px;margin:14px auto 0;display:block;text-align:center;font-size:24px;letter-spacing:.3em}.pin .inp::placeholder{letter-spacing:0;font-size:17px}.pin .btn{margin-top:14px}.pi{display:inline-grid;place-items:center;width:56px;height:56px;border-radius:18px;background:var(--acs);color:var(--ac)}
+.it.tick{grid-template-columns:28px 1fr auto}.it.tick>i{display:grid;place-items:center;width:28px;height:28px;border-radius:9px;border:2px solid #c9c9d4;color:transparent}.it.tick>i .ic{width:18px;height:18px}.it.tick[aria-checked=true]>i{background:var(--ac);border-color:var(--ac);color:#fff}
+.dock{position:sticky;bottom:calc(var(--nav) + 8px);margin-top:14px;padding-right:76px}
+.how.big{margin:14px 0 18px}.spin{display:block;width:34px;height:34px;margin:0 auto 14px;border-radius:50%;border:4px solid var(--acs);border-top-color:var(--ac);animation:spin .8s linear infinite}
+a.btn{text-decoration:none}
+body.shopside .note.info{color:#07524b}

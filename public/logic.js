@@ -84,6 +84,7 @@ export const HOLIDAYS = {
   '2027-12-13': 'Unduvap Poya', '2027-12-25': 'Christmas Day',
 };
 export const HOLIDAYS_KNOWN_TO = '2027-12-31';
+export const tidyName = n => new RegExp(' ' + String(n).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().replace(/ /g, ' +') + '(?= )');
 export function closedReason(d, extra = []) {
   if (HOLIDAYS[d]) return HOLIDAYS[d];
   if (extra.includes(d)) return 'Bank holiday';

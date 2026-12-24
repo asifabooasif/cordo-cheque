@@ -4,6 +4,8 @@ import { api, DEMO } from './api.js';
 import { understand, matchName } from './voice.js';
 import * as A1 from './assistant.js';
 import * as Talk from './talk.js';
+import { makeShop, TABS, NAV as SNAV, TITLES, ICONS } from './shopui.js';
+import { aboutShop } from './shop.js';
 
 const $ = s => document.querySelector(s), app = $('#app'), sheet = $('#sheet'), scanBox = $('#scan');
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -20,6 +22,7 @@ const P = {
   scan: '<path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2M4 12h16"/>', cal: '<rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M8 3v4M16 3v4"/>',
   mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>', light: '<path d="M13 3 5 14h6l-1 7 8-11h-6z"/>', bell: '<path d="M6 16V11a6 6 0 1 1 12 0v5l1.5 2h-15zM10 21h4"/>', x: '<path d="M6 6l12 12M18 6 6 18"/>', warn: '<path d="M12 4 2.8 19.5h18.4zM12 10v4M12 17v.2"/>', ok: '<path d="m5 13 4 4L19 7"/>', left: '<path d="m15 5-7 7 7 7"/>', right: '<path d="m9 5 7 7-7 7"/>',
 };
+Object.assign(P, ICONS);
 const ic = n => `<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${P[n]}</svg>`;
 const note = (kind, icon, html) => `<div class="note ${kind}">${ic(icon)}<div class="x">${html}</div></div>`;
 
@@ -87,7 +90,7 @@ async function derive(pw, salt) { // the password itself never leaves the phone
 async function afterOpen(quick) {
   const p = new URLSearchParams(location.search); if (!DEMO && location.search) history.replaceState(null, '', '/');
   if (p.get('c')) { if (byId(p.get('c'))) openCheque(p.get('c')); else if (quick) S.want = p.get('c'); }
-  if (p.get('go') === 'scan') openScan(); else if (ORDER.includes(p.get('go'))) { S.tab = p.get('go'); render(); }
+  if (p.get('go') === 'scan') openScan(); else if (ORDER.includes(p.get('go'))) { S.tab = p.get('go'); render(); } else if (p.get('go') === 'shop' && S.d) { S.tab = p.get('sc') ? 's_mine' : 's_over'; render(); shop.open().then(() => p.get('sc') && shop.ready() && shop.openOne(p.get('sc'))).catch(() => {}); }
   if (!quick) await readSub();
 }
 
@@ -137,23 +140,25 @@ function row(c) {
 const listOf = a => `<div class="list">${a.map(row).join('')}</div>`;
 const sum = a => a.reduce((t, c) => t + c.amount, 0);
 const NAV = [['home', 'Home', 'home'], ['list', 'Cheques', 'list'], ['scan', 'Scan', 'scan'], ['cal', 'Calendar', 'cal'], ['set', 'Alerts', 'bell']];
-const TITLE = { home: 'Cheques', list: 'Cheques', cal: 'Calendar', set: 'Alerts' }, ORDER = ['home', 'list', 'cal', 'set'], scrolls = {};
+const TITLE = { home: 'Cheques', list: 'Cheques', cal: 'Calendar', set: 'Alerts', ...TITLES }, ORDER = ['home', 'list', 'cal', 'set', ...TABS], scrolls = {};
+const inShop = () => TABS.includes(S.tab), navNow = () => (inShop() ? SNAV : NAV);
+const navHtml = () => `${navNow().map(([k, t, i]) => (k === 'scan' ? `<button class="go" data-a="scan"><i>${ic(i)}</i>${t}</button>` : `<button data-a="tab" data-t="${k}">${ic(i)}${t}</button>`)).join('')}`;
 function shell() { // the bars are drawn once and stay still; only the page inside changes
   if ($('#page')) return; $('#splash')?.remove();
   app.innerHTML = `<header id="bar" aria-hidden="true"><b></b></header><div id="ptr" aria-hidden="true"><i></i></div><main class="wrap" id="page"></main>
-  <nav aria-label="Main"><div><em id="pill"></em>${NAV.map(([k, t, i]) => (k === 'scan' ? `<button class="go" data-a="scan"><i>${ic(i)}</i>${t}</button>` : `<button data-a="tab" data-t="${k}">${ic(i)}${t}</button>`)).join('')}</div></nav>`;
+  <nav aria-label="Main"><div><em id="pill"></em>${navHtml()}</div></nav>`;
   document.body.append(Object.assign(document.createElement('button'), { id: 'mic', innerHTML: ic('mic') })); $('#mic').dataset.a = 'voice'; $('#mic').setAttribute('aria-label', 'Speak a command');
   onScroll();
 }
 function render() {
   if (!S.d) return;
   shell(); const page = $('#page'), moved = S.last && S.last !== S.tab, dir = Math.sign(ORDER.indexOf(S.tab) - ORDER.indexOf(S.last));
-  const chips = page.querySelector('.scroll')?.scrollLeft;
-  page.innerHTML = `${S.off ? `<div style="margin-bottom:14px">${note('', 'warn', 'No internet. Showing what was saved last time; changes are paused. <button class="link" data-a="retry">Try again</button>')}</div>` : ''}${{ home, list: cheques, cal: calendar, set: settings }[S.tab]()}`;
+  const chips = page.querySelector('.scroll')?.scrollLeft, side = inShop(); if (document.body.classList.contains('shopside') !== side) { document.body.classList.toggle('shopside', side); $('nav > div').innerHTML = `<em id="pill"></em>${navHtml()}`; }
+  page.innerHTML = `${S.off ? `<div style="margin-bottom:14px">${note('', 'warn', 'No internet. Showing what was saved last time; changes are paused. <button class="link" data-a="retry">Try again</button>')}</div>` : ''}${({ home, list: cheques, cal: calendar, set: settings }[S.tab] || shop.page)()}`;
   if (chips && !moved) page.querySelector('.scroll').scrollLeft = chips;
   if (S.last !== S.tab) {
     document.querySelectorAll('nav [data-t]').forEach(b => { const on = b.dataset.t === S.tab; b.classList.toggle('on', on); on ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'); });
-    $('#pill').style.transform = `translateX(${NAV.findIndex(n => n[0] === S.tab) * 100}%)`; $('#bar b').textContent = TITLE[S.tab];
+    $('#pill').style.transform = `translateX(${navNow().findIndex(n => n[0] === S.tab) * 100}%)`; $('#bar b').textContent = TITLE[S.tab];
     scrollTo(0, scrolls[S.tab] || 0); if (moved) move(page, [{ transform: `translateX(${dir * 28}px)`, opacity: 0 }, { transform: 'none', opacity: 1 }], 260);
   }
   S.last = S.tab;
@@ -177,9 +182,9 @@ function shortNotes() {
 function home() {
   const t = today(), all = S.d.cheques, open = all.filter(L.isOpen), lateL = open.filter(late), next = open.filter(c => !late(c)), ret = all.filter(c => c.status === 'returned');
   const wk = next.filter(c => c.due <= L.addDays(t, 7)), cin = wk.filter(c => c.dir === 'in' && c.status !== 'given'), cout = wk.filter(c => c.dir === 'out');
-  let h = `<div class="top"><div><h1>Cheques</h1><p class="mut">${L.fmtDate(t, true)}</p></div>${S.sub || S.off ? '' : `<button class="chip on" data-a="on">${ic('bell')}Turn on alerts</button>`}</div><div class="stack">`;
+  let h = `<div class="top"><div><h1>Cheques</h1><p class="mut">${L.fmtDate(t, true)}</p></div>${S.sub || S.off ? '' : `<button class="chip on" data-a="on">${ic('bell')}Turn on alerts</button>`}</div>${shop.sw('home')}<div class="stack" style="margin-top:14px">`;
   if (S.bip && !installed()) h += note('info', 'home', `<b>Install the app on this phone</b><br>It opens full screen from your Home Screen.<button class="btn" data-a="install">Install</button>`);
-  h += shortNotes();
+  h += shop.homeNote() + shortNotes();
   if (!all.length) return h + `<div class="card empty"><h2>Scan your first cheque</h2><p>Point the camera at a cheque. The app reads the number, amount and date, and reminds you ${S.d.settings.days.length ? `from ${S.d.settings.days[0]} days before` : 'before it is due'}.</p><button class="btn" data-a="scan">${ic('scan')}Scan a cheque</button><button class="btn soft" data-a="photo" style="margin-top:10px">${ic('photo')}Choose a photo</button><button class="link" data-a="type" style="margin-top:8px">Type it instead</button></div></div>`;
   const hero = next[0];
   if (hero) h += `<button class="leaf" data-a="open" data-id="${hero.id}"><span class="t"><span>Next: due ${L.whenText(hero.due, t)}</span><span>${L.fmtDate(hero.due)}</span></span><span class="a n" style="display:block">${money(hero.amount)}</span><span class="p" style="display:block">${hero.dir === 'out' ? 'You pay ' + esc(hero.party) : hero.status === 'given' ? `${esc(hero.party)}, given to ${esc(hero.givenTo)}` : 'From ' + esc(hero.party)}</span><span class="m"><span class="n">${esc(hero.number)}</span><span>${esc(hero.dir === 'out' ? hero.accountName : hero.bank)}</span></span></button>`;
@@ -272,7 +277,7 @@ function openCheque(id) {
     <div class="card"><p class="mut">${c.dir === 'out' ? 'To' : 'From'} <b style="color:var(--ink)">${esc(c.party)}</b></p><p class="n" style="font-size:32px;font-weight:700;letter-spacing:-.025em;margin:2px 0 6px;overflow-wrap:anywhere">${money(c.amount, false)}</p><p class="b ${late(c) || c.status === 'returned' ? 'cbad' : ''}">${open ? `${c.due < t ? '' : 'Due '}${L.whenText(c.due, t)}, ${L.fmtDate(c.due, true)}` : `${L.STATUS[c.status].label}${c.closedOn ? ' on ' + L.fmtDate(c.closedOn, true) : ''}`}</p></div>
     ${why ? note('', 'warn', `The bank is closed that day (${esc(why)}). It opens on <b>${L.fmtDate(L.bankDay(c.due, S.d.settings.holidays))}</b>.`) : ''}
     ${c.acPayee && c.status === 'given' ? note('', 'warn', `This cheque is crossed <b>A/C Payee Only</b>, so ${esc(c.givenTo)} may not be able to bank it.`) : ''}
-    ${main}
+    ${shop.shopSide(c)}${main}
     <div class="card"><dl class="dl" style="margin:0"><dt>Cheque number</dt><dd class="n">${esc(c.number)}</dd><dt>Bank</dt><dd>${esc(c.dir === 'out' ? `${c.accountName} (${c.bank})` : [c.bank, c.branch].filter(Boolean).join(', ') || 'Not entered')}</dd><dt>Status</dt><dd>${L.STATUS[c.status].label}</dd>${!open ? `<dt>Cheque date</dt><dd>${L.fmtDate(c.due, true)}</dd>` : ''}${c.givenTo ? `<dt>Given to</dt><dd>${esc(c.givenTo)}, ${{ supplier: 'supplier payment', expense: 'expense', other: 'other' }[c.givenFor]}${c.givenOn ? ', ' + L.fmtDate(c.givenOn) : ''}</dd>` : ''}${c.received ? `<dt>${c.dir === 'out' ? 'Written on' : 'Received on'}</dt><dd>${L.fmtDate(c.received, true)}</dd>` : ''}${c.acPayee ? '<dt>Crossing</dt><dd>A/C Payee Only</dd>' : ''}${c.note ? `<dt>Note</dt><dd>${esc(c.note)}</dd>` : ''}</dl></div>
     ${open ? `<div class="card" style="padding:4px 16px">${sw('mute:' + id, !c.muted, 'Alerts for this cheque')}</div>` : ''}
     <div class="card" id="hist" hidden></div>
@@ -350,7 +355,7 @@ async function saveCheque(form, go, allowDuplicate) {
     const v = L.cleanCheque(body, S.d.accounts); if (v.error) throw new Error(v.error);
     const r = await api(o.id ? 'cheques/' + o.id : 'cheques', o.id ? 'PUT' : 'POST', body), id = o.id || r.id;
     if (o.scan) learn(o, body).catch(e => console.warn(e));
-    closeSheet(); if (!o.id) S.tab = 'home'; buzz(14); await load();
+    closeSheet(); if (!o.id && !inShop()) S.tab = 'home'; buzz(14); await load();
     const c = S.d.cheques.find(x => x.id === id), nx = c && L.isOpen(c) && !o.id && L.nextAlert([c], S.d.settings, L.localNow());
     toast((o.id ? 'Changes saved.' : `Saved.${nx ? ` First alert ${L.fmtDate(nx.date)}, ${L.fmtTime(nx.time)}.` : ''}`));
     if (go === 'next') openScan();
@@ -544,7 +549,7 @@ function readerCard() {
 const N = n => `\u0001${n}\u0002`, plainText = h => h.replace(/<br>/g, ' ').replace(/<[^>]+>/g, ' ').replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, 'and').replace(/\s+/g, ' ').trim();
 S.memo = {}; let vt = 0, hands = false, missed = 0; // vt: every new step makes older ones stop
 const canHear = () => window.SpeechRecognition || window.webkitSpeechRecognition, srWorks = () => canHear() && !(isIOS && installed());
-const SAY = ['Give me a summary', 'What is due this week?', 'Who owes me the most?', 'Do I have enough money in the bank?', 'Mark cheque 4521 as cleared', 'Scan a cheque', 'Add a cheque from City Shoe Shop, 1 lakh 25 thousand, due 5 January', 'How do I turn on alerts?'];
+const SAY = ['Give me a summary', 'What is due this week?', 'Who owes me the most?', 'Do I have enough money in the bank?', 'What does the shop owe me?', 'Mark cheque 4521 as cleared', 'Scan a cheque', 'Add a cheque from City Shoe Shop, 1 lakh 25 thousand, due 5 January', 'How do I turn on alerts?'];
 const examples = () => (S.form ? '<p class="sm mut ex">Say: “amount 45 thousand”, “date 5 January”, “number 4521”, “from City Shoe Shop”, “save”.</p>' : `<div class="scroll ex">${SAY.map(t => `<button class="chip" data-a="saythis" data-v="${esc(t)}">${esc(t)}</button>`).join('')}</div>`);
 const askButtons = () => '<div class="row" style="margin:12px 0 0"><button class="btn plain" data-a="vno">No</button><button class="btn" data-a="vyes">Yes</button></div>';
 const HINT = { idle: 'Tap to talk', wait: 'If your phone asks, tap Allow', hear: 'Listening', blind: 'Speak, then tap when you finish', think: 'One moment', talk: 'Tap to interrupt' };
@@ -602,7 +607,7 @@ async function obey(alts, deep = 0) {
   try {
     if (S.ask) { const y = understand(A1.strip(text), { ...vctx(), asking: true }); if (y.do === 'yes' || y.do === 'no') return await act(y, text); S.ask = null; }
     let best = null; for (const a of alts) { const x = decide(a); if (x && (!best || x.p > best.p)) best = x; if (best?.p === 2) break; }
-    if (best) { if (best.say) return reply(best.say); if (deep && ['time', 'day', 'hide', 'mute'].includes(best.act.do)) return ask(`Do you want me to ${text.replace(/[.?]$/, '')}?`, () => act(best.act, text)); return await act(best.act, text); }
+    if (best) { if (best.shop) { S.memo.one = null; S.memo.list = []; const x = best.shop; return answer(esc(x.text), `<div class="row" style="margin:12px 0 0"><button class="btn soft" data-a="s_show" data-t="s_${x.shop}" data-id="${esc(x.one || '')}">Show me</button></div>`); } if (best.say) return reply(best.say); if (deep && ['time', 'day', 'hide', 'mute'].includes(best.act.do)) return ask(`Do you want me to ${text.replace(/[.?]$/, '')}?`, () => act(best.act, text)); return await act(best.act, text); }
     if (!deep && S.d.talk && text.trim().split(/\s+/).length > 1) { const me = ++vt; mood('think'); let r = null; try { r = await api('assist', 'POST', { text, before: S.memo.text || '' }); } catch (e) { if (e.status === 401) return start(); if (e.status === 429) return answer(esc(e.message)); } if (me !== vt) return; if (r?.command) return obey([r.command], 1); if (r?.say) return answer(esc(r.say)); }
     return answer('Sorry, I did not understand that. Say it another way, or try one of these.', examples(), 'Sorry, I did not understand that. Please say it another way.');
   } catch (e) { if (e.status === 401) return start(); answer(esc(e.message)); }
@@ -611,6 +616,8 @@ function decide(text) { // a question to answer, or something to do
   const t = A1.strip(text), cx = vctx(), ref = A1.refer(t, S.memo, cx); if (ref && !cx.current) cx.current = ref.id;
   if (S.pend) { const p = S.pend; S.pend = null; const c = ref || (p.list.length && A1.refer(t.replace(/ $/, ' one '), { list: p.list.map(c => c.id) }, cx)); if (c && p.list.includes(c)) return { act: { ...p, list: [c] }, p: 2 }; }
   if (ref && / (?:open|show(?: me)?|see) (?:it|that|this|the cheque)(?: cheque)? /.test(t) && !A1.isQuestion(t)) return { act: { do: 'open', list: [ref] }, p: 2 };
+  if (/^ (?:open|show|show me|go to|take me to|switch to) (?:the |my )?(?:shop|shop side|shop app|shop screen|cheque manager|shop summary) $/.test(t)) return { act: { do: 'shop' }, p: 2 }; if (inShop() && / (?:my app|my cheques|own cheques) /.test(t) && !A1.isQuestion(t)) return { act: { do: 'tab', tab: 'home' }, p: 2 };
+  const who = matchName(t, cx.names), bare = who ? t.replace(L.tidyName(who), ' ') : t, said = aboutShop(bare); if (!S.form && (said || (inShop() && !/ (?:my app|my cheques) /.test(t) && A1.isQuestion(t))) && !/^ (?:add|mark|give|delete|edit|scan|remind|save|call|deposit|undo|turn|send) /.test(t) && !(said && A1.guide(t) && /^ (?:how (?:do|can|to)|what is the) /.test(t) && / (?:connect|link|pin|key|lock) /.test(t))) { const r = shop.talk(bare, A1.period(bare, cx.today), said); if (r) return { shop: r, p: 2 }; }
   const a = understand(t, cx), does = CHANGE.has(a.do) && !(a.list && !a.list.length && !a.number); if (S.form && ['fill', 'dir', 'save', 'close'].includes(a.do)) return { act: a, p: 2 }; if (does && !A1.isQuestion(t)) return { act: a, p: 2 };
   const q = A1.think(text, cx, S.memo); if (q) return { say: q, p: 2 }; if (does || a.do === 'close' || CHANGE.has(a.do)) return { act: a, p: 1 }; return null;
 }
@@ -626,6 +633,7 @@ async function act(r, heard) {
     case 'undo': if (!S.undo) return answer('There is nothing to undo.'); { const u = S.undo; S.undo = null; $('#toast').classList.remove('on'); await u(); return answer('Undone.'); }
     case 'close': if (sheet.open) { closeSheet(); return answer('Closed. Anything else?'); } hands = false; return answer('OK.', '', '', { end: true });
     case 'tab': if (sheet.open) closeSheet(); if (S.tab !== r.tab) goTab(r.tab); return answer({ cal: 'Here is your calendar.', set: 'Here are your alerts and accounts.', home: 'Here is the home screen.', list: 'Here are your cheques.' }[r.tab]);
+    case 'shop': if (sheet.open) closeSheet(); if (!inShop()) goTab('s_over'); if (!S.d.shop) return answer('The shop is not connected yet. The steps are on the screen.'); if (!shop.ready()) { await wait(900); if (!shop.ready()) return answer('Here is the shop. Enter your PIN to open it.'); } return answer(esc(shop.talk(' shop summary ', null, true).text));
     case 'scan': closeVoice(); if (sheet.open) closeSheet(); S.viaVoice = true; if (!store.get('cq_quiet')) Talk.say('Point at the cheque.', { voice: store.get('cq_voice') }); return openScan(true);
     case 'list': if (sheet.open) closeSheet(); S.tab = 'list'; S.q = r.q || ''; if (r.view) S.view = r.view; render(); return answer('Here they are.');
     case 'open': return single('open', c => { openCheque(c.id); return reply(A1.about(c, ' ', vctx())); });
@@ -684,13 +692,15 @@ async function removeCheque(id) { const c = byId(id); await api('cheques/' + id,
 function goTab(t) {
   buzz(5); if (t === S.tab) return scrollTo({ top: 0, behavior: calm.matches ? 'auto' : 'smooth' });
   if (isAndroid && !DEMO) { if (S.tab === 'home') history.pushState({ tab: 1 }, ''); } // so the back button returns to Home first
-  scrolls[S.tab] = scrollY; scrolls[t] = 0; S.tab = t; S.q = ''; render();
+  scrolls[S.tab] = scrollY; scrolls[t] = 0; S.tab = t; S.q = ''; render(); if (inShop()) shop.open().catch(e => e.status === 401 && start());
 }
 addEventListener('popstate', () => { if (S.d && S.tab !== 'home') { S.tab = 'home'; S.q = ''; render(); } });
 addEventListener('beforeinstallprompt', e => { e.preventDefault(); S.bip = e; if (S.d && S.tab === 'home') render(); });
 addEventListener('appinstalled', () => { S.bip = null; if (S.d) render(); });
 const byId = id => S.d.cheques.find(c => c.id === id);
+const shop = makeShop({ S, $, esc, money, ic, note, api, toast, busy, render: () => render(), goTab, openSheet, closeSheet, chequeForm, setStatus, load, derive, hex, today, listOf });
 const A = {
+  ...shop.A, s_show: e => { hands = false; closeVoice(); if (sheet.open) closeSheet(); if (S.tab !== e.dataset.t) goTab(e.dataset.t); if (e.dataset.id) setTimeout(() => shop.ready() && shop.openOne(e.dataset.id), 260); },
   usevoice: e => { store.set('cq_voice', e.dataset.v); pickVoice(); A.voicetry(); }, retry: () => (S.d ? load() : start()), skip: () => { S.skip = true; start(); }, forgot: () => gate(S.hello, true),
   tab: e => goTab(e.dataset.t), view: e => { S.view = e.dataset.v; S.q = ''; render(); }, day: e => { S.day = e.dataset.d; render(); },
   mon: e => { buzz(5); const d = new Date(Date.UTC(+S.month.slice(0, 4), +S.month.slice(5) - 1 + +e.dataset.n, 1)).toISOString().slice(0, 10); S.month = d.slice(0, 7); S.day = S.month === today().slice(0, 7) ? today() : d; render(); move($('.cal'), [{ transform: `translateX(${e.dataset.n * 40}px)`, opacity: 0 }, { transform: 'none', opacity: 1 }], 280); },
@@ -711,7 +721,7 @@ const A = {
   deltime: e => { const k = e.dataset.k, s = S.d.settings; if (s.times.length + s.dueTimes.length < 2) return toast('Keep at least one alert time. Add another one first.'); saveSettings({ [k]: s[k].filter(t => t !== e.dataset.v) }); },
   addtime: e => askOne('Add an alert time', 'time', e.dataset.k, 'time', 'Time', e.dataset.k === 'dueTimes' ? '09:00' : '08:00'), addhol: () => askOne('Add a bank holiday', 'hol', '', 'date', 'Date', today()), delhol: e => saveSettings({ holidays: S.d.settings.holidays.filter(d => d !== e.dataset.v) }),
   acct: e => acctForm(e.dataset.id), delacct: e => busy(e, async () => { await api('accounts/' + e.dataset.id, 'DELETE'); closeSheet(); await load(); toast('Account deleted'); }), csv,
-  signout: e => busy(e, async () => { if (S.sub) await alertsOff(); await api('logout', 'POST', {}); store.set('cq_last', null); store.set('cq_brain', null); brain = null; closeVoice(); start(); }),
+  signout: e => busy(e, async () => { if (S.sub) await alertsOff(); await api('logout', 'POST', {}); store.set('cq_last', null); store.set('cq_brain', null); brain = null; shop.forget(); S.tab = 'home'; closeVoice(); start(); }),
   sw: e => {
     buzz(6);
     const k = e.dataset.k, on = e.getAttribute('aria-checked') !== 'true';
@@ -732,7 +742,7 @@ document.addEventListener('click', e => {
 });
 document.addEventListener('input', e => {
   if (e.target.id === 'q') { S.q = e.target.value; $('#res').innerHTML = results(); document.querySelectorAll('[data-a=view]').forEach(b => b.classList.toggle('on', !S.q && b.dataset.v === S.view)); }
-  if (e.target.name === 'due') dueHint();
+  if (e.target.dataset.i) shop.input(e.target); if (e.target.name === 'due') dueHint();
   const f = e.target.closest('.f.doubt'); if (f) { f.classList.remove('doubt'); f.querySelector('em')?.remove(); }
 });
 document.addEventListener('change', e => {
@@ -741,7 +751,7 @@ document.addEventListener('change', e => {
 });
 document.addEventListener('submit', e => {
   e.preventDefault(); const f = e.target, k = f.dataset.f, btn = e.submitter || f.querySelector('.btn'), g = n => f.elements[n].value;
-  if (k === 'setup' || k === 'login') return busy(btn, async () => {
+  if (k.startsWith('s_')) return busy(btn, () => shop.submit(f)); if (k === 'setup' || k === 'login') return busy(btn, async () => {
     try {
       if (k === 'setup') { const salt = hex(crypto.getRandomValues(new Uint8Array(16))); await api('setup', 'POST', { code: g('code'), salt, key: await derive(g('pw'), salt) }); }
       else await api('login', 'POST', { key: await derive(g('pw'), S.hello.salt) });
@@ -802,7 +812,7 @@ async function lift(e) {
   if (q.kind === 'cal' && !stop && Math.abs(q.dx) > 45) A.mon({ dataset: { n: q.dx < 0 ? 1 : -1 } });
   if (q.kind === 'pull') {
     const p = $('#page'), r = $('#ptr'), from = p.style.transform;
-    if (q.go && !stop) { r.classList.add('spin'); p.style.transform = 'translateY(52px)'; move(p, [{ transform: from }, { transform: 'translateY(52px)' }], 220); await Promise.all([load(), new Promise(z => setTimeout(z, 500))]); }
+    if (q.go && !stop) { r.classList.add('spin'); p.style.transform = 'translateY(52px)'; move(p, [{ transform: from }, { transform: 'translateY(52px)' }], 220); await Promise.all([load(), inShop() && shop.open(true).catch(() => {}), new Promise(z => setTimeout(z, 500))]); }
     const p2 = $('#page'), now = p.style.transform; r.classList.remove('spin'); r.style.opacity = 0; if (p2) { p2.style.transform = ''; move(p2, [{ transform: now }, { transform: 'none' }], 320); }
   }
 }
