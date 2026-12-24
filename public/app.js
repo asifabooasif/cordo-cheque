@@ -141,7 +141,7 @@ const listOf = a => `<div class="list">${a.map(row).join('')}</div>`;
 const sum = a => a.reduce((t, c) => t + c.amount, 0);
 const NAV = [['home', 'Home', 'home'], ['list', 'Cheques', 'list'], ['scan', 'Scan', 'scan'], ['cal', 'Calendar', 'cal'], ['set', 'Alerts', 'bell']];
 const TITLE = { home: 'Cheques', list: 'Cheques', cal: 'Calendar', set: 'Alerts', ...TITLES }, ORDER = ['home', 'list', 'cal', 'set', ...TABS], scrolls = {};
-const inShop = () => TABS.includes(S.tab), navNow = () => (inShop() ? SNAV : NAV);
+const inShop = () => TABS.includes(S.tab), navNow = () => (inShop() && S.d.shop ? SNAV : NAV);
 const navHtml = () => `${navNow().map(([k, t, i]) => (k === 'scan' ? `<button class="go" data-a="scan"><i>${ic(i)}</i>${t}</button>` : `<button data-a="tab" data-t="${k}">${ic(i)}${t}</button>`)).join('')}`;
 function shell() { // the bars are drawn once and stay still; only the page inside changes
   if ($('#page')) return; $('#splash')?.remove();
@@ -153,7 +153,7 @@ function shell() { // the bars are drawn once and stay still; only the page insi
 function render() {
   if (!S.d) return;
   shell(); const page = $('#page'), moved = S.last && S.last !== S.tab, dir = Math.sign(ORDER.indexOf(S.tab) - ORDER.indexOf(S.last));
-  const chips = page.querySelector('.scroll')?.scrollLeft, side = inShop(); if (document.body.classList.contains('shopside') !== side) { document.body.classList.toggle('shopside', side); $('nav > div').innerHTML = `<em id="pill"></em>${navHtml()}`; }
+  const chips = page.querySelector('.scroll')?.scrollLeft, side = inShop(), bar = navNow() === SNAV ? 's' : 'm'; document.body.classList.toggle('shopside', side); if (($('nav').dataset.k || 'm') !== bar) { $('nav').dataset.k = bar; $('nav > div').innerHTML = `<em id="pill"></em>${navHtml()}`; }
   page.innerHTML = `${S.off ? `<div style="margin-bottom:14px">${note('', 'warn', 'No internet. Showing what was saved last time; changes are paused. <button class="link" data-a="retry">Try again</button>')}</div>` : ''}${({ home, list: cheques, cal: calendar, set: settings }[S.tab] || shop.page)()}`;
   if (chips && !moved) page.querySelector('.scroll').scrollLeft = chips;
   if (S.last !== S.tab) {
@@ -633,7 +633,7 @@ async function act(r, heard) {
     case 'undo': if (!S.undo) return answer('There is nothing to undo.'); { const u = S.undo; S.undo = null; $('#toast').classList.remove('on'); await u(); return answer('Undone.'); }
     case 'close': if (sheet.open) { closeSheet(); return answer('Closed. Anything else?'); } hands = false; return answer('OK.', '', '', { end: true });
     case 'tab': if (sheet.open) closeSheet(); if (S.tab !== r.tab) goTab(r.tab); return answer({ cal: 'Here is your calendar.', set: 'Here are your alerts and accounts.', home: 'Here is the home screen.', list: 'Here are your cheques.' }[r.tab]);
-    case 'shop': if (sheet.open) closeSheet(); if (!inShop()) goTab('s_over'); if (!S.d.shop) return answer('The shop is not connected yet. The steps are on the screen.'); if (!shop.ready()) { await wait(900); if (!shop.ready()) return answer('Here is the shop. Enter your PIN to open it.'); } return answer(esc(shop.talk(' shop summary ', null, true).text));
+    case 'shop': if (sheet.open) closeSheet(); if (!inShop()) goTab('s_over'); if (!S.d.shop) return answer('The shop link is coming soon. It is not connected yet.'); if (!shop.ready()) { await wait(900); if (!shop.ready()) return answer('Here is the shop. Enter your PIN to open it.'); } return answer(esc(shop.talk(' shop summary ', null, true).text));
     case 'scan': closeVoice(); if (sheet.open) closeSheet(); S.viaVoice = true; if (!store.get('cq_quiet')) Talk.say('Point at the cheque.', { voice: store.get('cq_voice') }); return openScan(true);
     case 'list': if (sheet.open) closeSheet(); S.tab = 'list'; S.q = r.q || ''; if (r.view) S.view = r.view; render(); return answer('Here they are.');
     case 'open': return single('open', c => { openCheque(c.id); return reply(A1.about(c, ' ', vctx())); });

@@ -175,10 +175,12 @@ body.shopside nav .on{color:var(--ac)}
 .tags{display:flex!important;flex-wrap:wrap;gap:5px;margin-top:5px;white-space:normal!important}.tag{font-size:12.5px;font-weight:600;border-radius:8px;padding:2px 8px;background:var(--acs);color:var(--ac)}.tag.ok{background:var(--ins);color:var(--in)}.tag.warn{background:var(--givs);color:var(--giv)}.tag.bad{background:var(--bads);color:var(--bad)}
 .track{height:7px;border-radius:9px;background:#ececf1;margin-top:7px}.track i{display:block;height:7px;border-radius:9px;background:var(--ac)}
 .fc{display:block;width:100%;height:auto}.fl{fill:none;stroke:var(--ac);stroke-width:2;vector-effect:non-scaling-stroke;stroke-linejoin:round}.fa{fill:var(--acs)}.fz{stroke:#b9bac6;stroke-width:1;fill:none}.fd{fill:var(--ac);stroke:#fff;stroke-width:2}.fb{fill:var(--bad);stroke:#fff;stroke-width:2}.fx{display:flex;justify-content:space-between;margin-top:4px}
-.bh{display:flex;justify-content:space-between;align-items:baseline;gap:10px}.big{font-size:28px;font-weight:700;letter-spacing:-.02em;margin:4px 0 12px}
+.bh{display:flex;justify-content:space-between;align-items:baseline;gap:10px}.bal{font-size:28px;font-weight:700;letter-spacing:-.02em;margin:4px 0 12px}
 .pin{margin-top:14px;text-align:center;padding:26px 20px}.pin h2{margin:12px 0 4px}.pin .inp{max-width:220px;margin:14px auto 0;display:block;text-align:center;font-size:24px;letter-spacing:.3em}.pin .inp::placeholder{letter-spacing:0;font-size:17px}.pin .btn{margin-top:14px}.pi{display:inline-grid;place-items:center;width:56px;height:56px;border-radius:18px;background:var(--acs);color:var(--ac)}
 .it.tick{grid-template-columns:28px 1fr auto}.it.tick>i{display:grid;place-items:center;width:28px;height:28px;border-radius:9px;border:2px solid #c9c9d4;color:transparent}.it.tick>i .ic{width:18px;height:18px}.it.tick[aria-checked=true]>i{background:var(--ac);border-color:var(--ac);color:#fff}
 .dock{position:sticky;bottom:calc(var(--nav) + 8px);margin-top:14px;padding-right:76px}
-.how.big{margin:14px 0 18px}.spin{display:block;width:34px;height:34px;margin:0 auto 14px;border-radius:50%;border:4px solid var(--acs);border-top-color:var(--ac);animation:spin .8s linear infinite}
+.how.long{margin:14px 0 18px;overflow-wrap:anywhere}.spin{display:block;width:34px;height:34px;margin:0 auto 14px;border-radius:50%;border:4px solid var(--acs);border-top-color:var(--ac);animation:spin .8s linear infinite}
 a.btn{text-decoration:none}
 body.shopside .note.info{color:#07524b}
+.sides small{margin-left:7px;font-size:11.5px;font-weight:600;border-radius:7px;padding:2px 7px;background:#dff1ee;color:#0b6b63}
+.soon .tag{display:table;margin:14px auto 0}.soon ul{list-style:none;margin:18px 0 6px;padding:0;text-align:left;display:grid;gap:12px}.soon li{display:flex;gap:10px;align-items:center}.soon li .ic{color:var(--ac);width:20px;height:20px}
