@@ -3,7 +3,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="description" content="Scan cheques and get an alert before every due date.">
 <meta name="theme-color" content="#f5f5f7">
-<meta name="color-scheme" content="light">
+<meta name="color-scheme" content="light dark">
 <meta name="format-detection" content="telephone=no">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -23,7 +23,17 @@
 <link rel="apple-touch-startup-image" media="(device-width:402px) and (device-height:874px) and (-webkit-device-pixel-ratio:3) and (orientation:portrait)" href="/splash/1206x2622.png">
 <link rel="apple-touch-startup-image" media="(device-width:440px) and (device-height:956px) and (-webkit-device-pixel-ratio:3) and (orientation:portrait)" href="/splash/1320x2868.png">
 <link rel="apple-touch-startup-image" media="(device-width:420px) and (device-height:912px) and (-webkit-device-pixel-ratio:3) and (orientation:portrait)" href="/splash/1260x2736.png">
+<script src="/theme.js"></script>
 <link rel="stylesheet" href="/app.css">
+<link rel="modulepreload" href="/app.js">
+<link rel="modulepreload" href="/logic.js">
+<link rel="modulepreload" href="/api.js">
+<link rel="modulepreload" href="/guard.js">
+<link rel="modulepreload" href="/voice.js">
+<link rel="modulepreload" href="/assistant.js">
+<link rel="modulepreload" href="/talk.js">
+<link rel="modulepreload" href="/shop.js">
+<link rel="modulepreload" href="/shopui.js">
 </head><body>
 <div id="splash"><img src="/icons/icon.svg" alt=""></div>
 <div id="app"></div><dialog id="sheet" aria-label="Details"></dialog><dialog id="scan" aria-label="Scan a cheque"></dialog><div id="toast" role="status" aria-live="polite"></div>

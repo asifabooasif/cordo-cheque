@@ -1,8 +1,8 @@
 // CORDO Cheque :: sw.js  Opens the app instantly from the phone, updates it quietly, and shows the alerts.
-const V = 'cq-15', FILES = ['/', '/app.css', '/app.js', '/api.js', '/logic.js', '/voice.js', '/assistant.js', '/talk.js', '/shop.js', '/shopui.js', '/reader.js', '/scan-worker.js', '/models.js', '/manifest.webmanifest', '/icons/icon.svg', '/icons/icon-192.png'];
+const V = 'cq-16', FILES = ['/', '/app.css', '/theme.js', '/guard.js', '/app.js', '/api.js', '/logic.js', '/voice.js', '/assistant.js', '/talk.js', '/shop.js', '/shopui.js', '/reader.js', '/scan-worker.js', '/models.js', '/manifest.webmanifest', '/icons/icon.svg', '/icons/icon-192.png'];
 const get = () => Promise.all(FILES.map(async f => { const r = await fetch(new Request(f, { cache: 'no-cache' })); if (!r.ok) throw new Error(f); return [f, r]; }));
 self.addEventListener('install', e => e.waitUntil(caches.open(V).then(async c => { for (const [f, r] of await get()) await c.put(f, r); }).then(() => self.skipWaiting())));
-self.addEventListener('activate', e => e.waitUntil(caches.keys().then(k => Promise.all(k.filter(x => x !== V).map(x => caches.delete(x)))).then(() => self.clients.claim())));
+self.addEventListener('activate', e => e.waitUntil(caches.keys().then(k => Promise.all(k.filter(x => x !== V && x !== 'cq-share').map(x => caches.delete(x)))).then(() => self.clients.claim())));
 async function refresh() { // all files change together, so an old screen never runs with new rules
   const c = await caches.open(V), list = await get(); let changed = false;
   for (const [f, r] of list) { const old = await c.match(f); if (!old || (await old.text()) !== (await r.clone().text())) changed = true; }
@@ -11,6 +11,9 @@ async function refresh() { // all files change together, so an old screen never 
 }
 self.addEventListener('fetch', e => {
   const u = new URL(e.request.url);
+  if (e.request.method === 'POST' && u.origin === location.origin && u.pathname === '/share') return e.respondWith((async () => { // a cheque photo shared from another app: held only until it is read
+    try { const f = (await e.request.formData()).get('photo'); if (f?.size) await (await caches.open('cq-share')).put('/shared', new Response(f, { headers: { 'Content-Type': f.type || 'image/jpeg' } })); } catch {} return Response.redirect('/?go=shared', 303);
+  })());
   if (e.request.method !== 'GET' || u.origin !== location.origin || u.pathname.startsWith('/api/')) return;
   const page = e.request.mode === 'navigate';
   if (page && u.pathname !== '/') return;

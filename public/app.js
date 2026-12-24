@@ -1,6 +1,7 @@
 // CORDO Cheque :: app.js  Screens of the phone app.
 import * as L from './logic.js';
-import { api, DEMO } from './api.js';
+import { api as rawApi, DEMO } from './api.js';
+import { makeGuard, LOCKS, FACE } from './guard.js';
 import { understand, matchName } from './voice.js';
 import * as A1 from './assistant.js';
 import * as Talk from './talk.js';
@@ -17,6 +18,7 @@ const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platfor
 const installed = () => navigator.standalone === true || ['standalone', 'fullscreen', 'minimal-ui', 'window-controls-overlay'].some(m => matchMedia(`(display-mode: ${m})`).matches);
 
 const P = {
+  finger: '<path d="M7 19c1-2 1.500-4 1.500-7a3.500 3.500 0 0 1 7 0c0 1 0 2-.100 3M12 12c0 4-1 6.500-2.300 8.500M15 18.500c-.200 1-.500 1.800-.900 2.500M4.500 15.500c.500-1 .700-2.200.700-3.500a6.800 6.800 0 0 1 11-5.300M18.700 10c.200 2.800.100 5-.400 7"/>', back2: '<path d="M9 5h11v14H9l-6-7zM12 9.500l5 5M17 9.500l-5 5"/>', shield: '<path d="M12 3 5 6v5c0 5 3 8 7 10 4-2 7-5 7-10V6zM9 12l2 2 4-4"/>',
   share: '<path d="M12 15V3M8 7l4-4 4 4M7 11H5v10h14V11h-2"/>', plus: '<rect x="4" y="4" width="16" height="16" rx="4"/><path d="M12 8v8M8 12h8"/>', home: '<path d="M4 11 12 4l8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z"/>', list: '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h6M7 14h3M16 14h1"/>',
   pen: '<path d="M4 20h4L19 9l-4-4L4 16zM13 7l4 4"/>', photo: '<rect x="3" y="5" width="18" height="14" rx="2.5"/><circle cx="8.5" cy="10" r="1.6"/><path d="m4 17 5-4 3 2 4-4 5 5"/>', turn: '<path d="M20 12a8 8 0 1 1-2.6-5.9M20 3v4.5h-4.5"/>',
   scan: '<path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2M4 12h16"/>', cal: '<rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M8 3v4M16 3v4"/>',
@@ -44,11 +46,23 @@ async function busy(btn, fn) {
   finally { if (btn?.isConnected) { btn.disabled = false; btn.removeAttribute('aria-busy'); btn.innerHTML = old; } }
 }
 
+// ---------- lock, and calls to the server ----------
+const G = makeGuard({ esc, ic, buzz, move, store, blur: () => closeVoice(), signedOut: m => { S.d = null; S.wait = undefined; brain = null; shop.forget(); S.tab = 'home'; if (scanBox.open) endScan(); if (sheet.open) sheet.close(); start().then(() => m && toast(m)); } });
+const api = DEMO ? rawApi : G.api;
+
 // ---------- loading ----------
+// cheques added without internet wait here, encrypted, and go out by themselves
+const asCheque = b => ({ ...b, status: L.firstStatus(b.dir), givenTo: '', givenFor: '', givenOn: '', closedOn: '', accountName: S.d.accounts.find(a => a.id === b.accountId)?.name || '', muted: 0, wait: true });
+async function sendWaiting() {
+  S.wait ??= await G.read('cq_wait') || []; if (!S.wait.length) return; let n = 0;
+  for (const b of [...S.wait]) { try { await api('cheques', 'POST', b); n++; } catch (e) { if (e.offline || e.status === 401 || e.status >= 500) break; toast(`Cheque ${b.number} was not added: ${e.message}`); } S.wait = S.wait.filter(x => x.id !== b.id); await G.save('cq_wait', S.wait.length ? S.wait : null); }
+  if (n) toast(`${n} saved cheque${n > 1 ? 's' : ''} sent.`);
+}
+const addWaiting = () => { if (!S.wait?.length) return; S.d.cheques = [...S.d.cheques.filter(c => !c.wait), ...S.wait.map(asCheque)].sort((a, b) => a.due.localeCompare(b.due)); };
 async function load() {
-  try { S.d = await api('state'); S.off = false; store.set('cq_last', { ...S.d, at: Date.now() }); }
-  catch (e) { if (e.status === 401) { store.set('cq_last', null); return start(); } if (!e.offline && S.d) toast(e.message); S.off = true; S.d ||= store.get('cq_last'); if (!S.d) return offline(e.message); }
-  render(); badge();
+  try { if (!DEMO) await sendWaiting(); S.d = await api('state'); S.off = false; G.save('cq_last', { ...S.d, at: Date.now() }); }
+  catch (e) { if (e.status === 401) { G.wipe(); S.d = null; return start(); } if (!e.offline && S.d) toast(e.message); S.off = true; S.d ||= await G.read('cq_last'); if (!S.d) return offline(e.message); }
+  addWaiting(); render(); badge();
   if (S.want) { const w = S.want; S.want = null; openCheque(w); }
 }
 const badge = () => { const n = S.d.cheques.filter(c => L.isOpen(c) && !c.muted && c.due <= today()).length; if ('setAppBadge' in navigator) (n ? navigator.setAppBadge(n) : navigator.clearAppBadge()).catch(() => {}); };
@@ -57,14 +71,18 @@ function offline(m) { blank(); app.innerHTML = `<div class="gate"><h1>Can't conn
 
 async function start() {
   if (mustInstall()) return installGuide();
-  if (sheet.open) sheet.close(); S.d = store.get('cq_last');
+  if (sheet.open) sheet.close(); if (!DEMO && G.on && !G.unlocked) { await G.lock(); if (!G.on) return; }
+  S.d = G.unlocked ? await G.read('cq_last') : null;
   if (S.d) { // open at once with what this phone already has, then refresh quietly
-    render(); const go = afterOpen(true); await load(); await go; return S.d && !S.off ? readSub() : undefined;
+    S.wait ??= await G.read('cq_wait') || []; addWaiting(); render(); const go = afterOpen(true); await load(); await go; return S.d && !S.off ? readSub() : undefined;
   }
-  let h; try { h = await api('hello'); } catch (e) { return offline(e.message); }
-  if (h.signedIn) { await load(); afterOpen(); return; }
-  store.set('cq_last', null);
-  gate(h);
+  let h; try { h = await rawApi('hello'); } catch (e) { return offline(e.message); }
+  if (h.signedIn) return ready(h.lock);
+  G.wipe(); gate(h);
+}
+async function ready(lock) { // signed in: make sure the app has its PIN, then open
+  if (!DEMO && !G.unlocked) { blank(); app.innerHTML = ''; if (lock) await G.lock(lock); else await G.setup(); if (!G.unlocked) return; store.set('cq_last', null); store.set('cq_brain', null); }
+  await load(); await afterOpen();
 }
 const mustInstall = () => !installed() && !DEMO; // the app opens only when it is installed, never inside a browser
 function installGuide() {
@@ -79,10 +97,10 @@ function installGuide() {
 function gate(h, reset) {
   const fresh = !h.setup || reset; S.hello = h; blank();
   app.innerHTML = `<form class="gate" data-f="${fresh ? 'setup' : 'login'}"><img src="/icons/icon.svg" alt=""><h1>${reset ? 'Choose a new password' : fresh ? 'Set up your app' : 'Welcome back'}</h1>
-  ${fresh && !h.codeSet ? '<div style="margin-top:18px">' + note('', 'warn', 'Add <b>SETUP_CODE</b> in Cloudflare first, then reload this page.') + '</div>' : ''}
-  ${fresh ? '<label class="f"><span>Setup code (the SETUP_CODE you saved in Cloudflare)</span><input name="code" type="password" autocomplete="off" required></label>' : ''}
+  ${fresh && !h.codeSet ? '<div style="margin-top:18px">' + note('', 'warn', 'This app is not ready yet. Please contact CORDO.') + '</div>' : ''}
+  ${fresh ? '<label class="f"><span>Setup code</span><input name="code" type="password" autocomplete="off" required></label>' : ''}
   <input type="text" name="username" value="owner" autocomplete="username" hidden>
-  <label class="f"><span>${fresh ? 'New password (8 or more characters)' : 'Password'}</span><input name="pw" type="password" autocomplete="${fresh ? 'new-password' : 'current-password'}" minlength="8" required></label>
+  <label class="f"><span>${fresh ? 'New password (10 or more characters)' : 'Password'}</span><input name="pw" type="password" autocomplete="${fresh ? 'new-password' : 'current-password'}" minlength="${fresh ? 10 : 8}" required></label>
   <p class="err" id="err" role="alert"></p><button class="btn" style="margin-top:14px">${fresh ? 'Save and open' : 'Sign in'}</button>
   ${fresh ? (reset ? '<button type="button" class="link" data-a="retry">Back</button>' : '') : '<button type="button" class="link" data-a="forgot" style="margin-top:8px">Forgot password</button>'}</form>`;
 }
@@ -91,10 +109,17 @@ async function derive(pw, salt) { // the password itself never leaves the phone
   const k = await crypto.subtle.importKey('raw', new TextEncoder().encode(pw), 'PBKDF2', false, ['deriveBits']);
   return hex(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: new TextEncoder().encode(salt), iterations: 310000 }, k, 256));
 }
+function follow(p, quick) { // where an alert, a shortcut or a shared photo leads
+  const go = p.get('go'), id = p.get('c'); if (id) { if (byId(id)) openCheque(id); else if (quick) S.want = id; else toast('That cheque is not in the list any more.'); }
+  if (go === 'scan') openScan(); else if (go === 'add') chequeForm({ dir: 'in' }); else if (go === 'shared') shared(); else if (go === 'security') security(); else if (ORDER.includes(go)) { S.tab = go; render(); }
+  else if (go === 'shop') { S.tab = p.get('sc') ? 's_mine' : 's_over'; render(); shop.open().then(() => p.get('sc') && shop.ready() && shop.openOne(p.get('sc'))).catch(() => {}); }
+}
+async function shared() { // a photo sent here from WhatsApp, Gallery or Files
+  try { const c = await caches.open('cq-share'), r = await c.match('/shared'); if (!r) return; const b = await r.blob(); await c.delete('/shared'); if (/^image\//.test(b.type)) return readFile(b); toast('Please share a photo of the cheque.'); } catch { toast('That photo could not be opened.'); }
+}
 async function afterOpen(quick) {
   const p = new URLSearchParams(location.search); if (!DEMO && location.search) history.replaceState(null, '', '/');
-  if (p.get('c')) { if (byId(p.get('c'))) openCheque(p.get('c')); else if (quick) S.want = p.get('c'); }
-  if (p.get('go') === 'scan') openScan(); else if (ORDER.includes(p.get('go'))) { S.tab = p.get('go'); render(); } else if (p.get('go') === 'shop' && S.d) { S.tab = p.get('sc') ? 's_mine' : 's_over'; render(); shop.open().then(() => p.get('sc') && shop.ready() && shop.openOne(p.get('sc'))).catch(() => {}); }
+  follow(p, quick);
   if (!quick) await readSub();
 }
 
@@ -113,7 +138,7 @@ async function readSub() { // also repairs the link if the phone changed its ale
     const r = await navigator.serviceWorker.ready; let s = await r.pushManager.getSubscription();
     if (s && s.options?.applicationServerKey && b64u(s.options.applicationServerKey) !== S.d.pushKey) { await s.unsubscribe(); s = null; }
     if (!s && Notification.permission === 'granted' && store.get('cq_ep')) s = await r.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(S.d.pushKey) });
-    if (s && store.get('cq_ep')) { S.sub = s; if (!S.off && (s.endpoint !== store.get('cq_ep') || !S.d.devices.some(d => s.endpoint.endsWith(d.tail)))) { await sendSub(s); await load(); } }
+    if (s && store.get('cq_ep')) { S.sub = s; if (!S.off && (s.endpoint !== store.get('cq_ep') || !S.d.devices.some(d => s.endpoint.endsWith(d.tail) && d.mine))) { await sendSub(s); await load(); } }
   } catch (e) { console.warn(e); }
   if (S.d) render();
 }
@@ -134,11 +159,11 @@ async function alertsOff() {
 const kind = c => (c.dir === 'out' ? 'out' : c.status === 'given' ? 'giv' : 'in');
 const late = c => L.isOpen(c) && L.bankDay(c.due, S.d.settings.holidays) < today();
 function row(c) {
-  const open = L.isOpen(c), k = c.status === 'returned' || late(c) ? 'bad' : open ? kind(c) : 'off';
+  const open = L.isOpen(c) && !c.wait, k = c.status === 'returned' || late(c) ? 'bad' : open || c.wait ? kind(c) : 'off';
   const who = c.dir === 'out' ? 'To ' + c.party : c.party;
-  const sub = !open ? L.STATUS[c.status].label : c.status === 'given' ? 'Gave to ' + c.givenTo : c.dir === 'out' ? c.accountName : c.status === 'deposited' ? 'Deposited' : c.bank || 'In my hand';
+  const sub = c.wait ? 'Waiting for internet' : !open ? L.STATUS[c.status].label : c.status === 'given' ? 'Gave to ' + c.givenTo : c.dir === 'out' ? c.accountName : c.status === 'deposited' ? 'Deposited' : c.bank || 'In my hand';
   const h = `<button class="it" data-a="open" data-id="${c.id}"><span class="dt ${k}"><b class="n">${+c.due.slice(8)}</b>${L.fmtDate(c.due).split(' ')[2]}</span><span class="w"><span class="b">${esc(who)}</span><span class="sm mut n">${esc(c.number)} · ${esc(sub)}</span></span>
-  <span class="r"><span class="b n">${money(c.amount)}</span><span class="sm ${k === 'bad' ? 'cbad' : 'mut'}">${open ? L.whenText(c.due, today()) : L.fmtDate(c.due)}</span></span></button>`;
+  <span class="r"><span class="b n">${money(c.amount)}</span><span class="sm ${k === 'bad' ? 'cbad' : 'mut'}">${open || c.wait ? L.whenText(c.due, today()) : L.fmtDate(c.due)}</span></span></button>`;
   return `<div class="rw" ${open ? `data-swipe="${c.id}"` : ''}>${open ? `<span class="und" aria-hidden="true">Cleared${ic('ok')}</span>` : ''}${h}</div>`;
 }
 const listOf = a => `<div class="list">${a.map(row).join('')}</div>`;
@@ -158,7 +183,7 @@ function render() {
   if (!S.d) return;
   shell(); const page = $('#page'), moved = S.last && S.last !== S.tab, dir = Math.sign(ORDER.indexOf(S.tab) - ORDER.indexOf(S.last));
   const chips = page.querySelector('.scroll')?.scrollLeft, side = inShop(), bar = navNow() === SNAV ? 's' : 'm'; document.body.classList.toggle('shopside', side); if (($('nav').dataset.k || 'm') !== bar) { $('nav').dataset.k = bar; $('nav > div').innerHTML = `<em id="pill"></em>${navHtml()}`; }
-  page.innerHTML = `${S.off ? `<div style="margin-bottom:14px">${note('', 'warn', 'No internet. Showing what was saved last time; changes are paused. <button class="link" data-a="retry">Try again</button>')}</div>` : ''}${({ home, list: cheques, cal: calendar, set: settings }[S.tab] || shop.page)()}`;
+  page.innerHTML = `${S.off ? `<div style="margin-bottom:14px">${note('', 'warn', 'No internet. You can look, and add new cheques. They are sent when you are online. <button class="link" data-a="retry">Try again</button>')}</div>` : ''}${({ home, list: cheques, cal: calendar, set: settings }[S.tab] || shop.page)()}`;
   if (chips && !moved) page.querySelector('.scroll').scrollLeft = chips;
   if (S.last !== S.tab) {
     document.querySelectorAll('nav [data-t]').forEach(b => { const on = b.dataset.t === S.tab; b.classList.toggle('on', on); on ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'); });
@@ -237,21 +262,38 @@ function settings() {
   return `<div class="top"><h1>Alerts</h1></div><div class="stack">
   ${S.sub ? note('ok', 'ok', `<b>Alerts are on for this phone</b><br>${nx ? `Next: ${L.whenText(nx.date, now.date)}, ${L.fmtTime(nx.time)}. ${esc(nx.count > 1 ? nx.count + ' alerts' : nx.first.title)}` : 'No alerts are waiting.'}<div class="row"><button class="btn soft" data-a="test">Send a test</button><button class="btn plain" data-a="off">Turn off</button></div>`)
     : note('info', 'bell', `<b>Get alerts on this phone</b><br>They arrive on the lock screen even when the app is closed.<button class="btn" data-a="on">Turn on alerts</button>`)}
-  ${alive || S.off ? '' : note('bad', 'warn', `<b>The alert clock is not running</b><br>${S.d.beat ? `It last ran ${new Date(S.d.beat).toLocaleString('en-GB', { timeZone: L.TZ })}.` : 'If you just installed the app, wait up to 15 minutes.'} Check the Cron Trigger in Cloudflare.`)}
+  ${alive || S.off ? '' : note('bad', 'warn', `<b>Alerts are paused</b><br>${S.d.beat ? `It last ran ${new Date(S.d.beat).toLocaleString('en-GB', { timeZone: L.TZ })}.` : 'If you just installed the app, wait up to 15 minutes.'} Please contact CORDO if this stays.`)}
   ${S.d.devices.length ? `<div class="card"><h2>Phones with alerts on</h2><ul class="ev" style="margin-top:6px">${S.d.devices.map(d => `<li><span>${esc(d.device)}${S.sub?.endpoint?.endsWith(d.tail) ? ' (this one)' : ''}</span><span class="mut">Added ${L.fmtDate(L.localNow(d.created).date)}</span></li>`).join('')}</ul><button class="btn soft" style="margin-top:10px" data-a="testall">${S.d.devices.length > 1 ? `Send a test to all ${S.d.devices.length}` : 'Send a test'}</button></div>` : ''}
   <div class="card"><h2>When</h2><p class="sm mut" style="margin-top:12px">Days before the due date</p><div class="chips">${[7, 5, 4, 3, 2, 1, 0].map(n => `<button class="chip ${s.days.includes(n) ? 'on' : ''}" aria-pressed="${s.days.includes(n)}" data-a="dayn" data-n="${n}">${n ? n + (n > 1 ? ' days' : ' day') : 'Due day'}</button>`).join('')}</div>
   <p class="sm mut" style="margin-top:16px">Time on each of those days</p>${times('times', s.times)}<p class="sm mut" style="margin-top:16px">Extra alerts on the due day only</p>${times('dueTimes', s.dueTimes)}</div>
   <div class="card"><h2>What</h2>${sw('received', s.received, 'Cheques I received', 'In my hand or deposited')}${sw('given', s.given, 'Cheques I gave on', 'Used to pay a supplier or an expense')}${sw('issued', s.issued, 'My own cheques', 'So money is ready in the account')}${sw('overdue', s.overdue, 'Ask until I mark it', 'Daily reminder for cheques past their date')}</div>
   <div class="card"><h2>How</h2>${sw('style', s.style === 'summary', 'One alert for all cheques', 'Off: a separate alert for each cheque')}${sw('hideAmounts', s.hideAmounts, 'Hide amounts on the lock screen')}</div>
   ${readerCard()}
-  <div class="card"><h2>Voice</h2>${sw('quiet', !store.get('cq_quiet'), 'Speak the answers', 'Turn off to only read them')}<p class="sm mut" style="margin-top:16px">Speed</p><div class="chips">${[[.85, 'Slow'], [1, 'Normal'], [1.15, 'Fast']].map(([v, n]) => `<button class="chip ${(store.get('cq_rate') || 1) === v ? 'on' : ''}" data-a="rate" data-v="${v}">${n}</button>`).join('')}</div><div class="row" style="margin-top:14px"><button class="btn plain" data-a="voicepick">Change voice</button><button class="btn soft" data-a="voicetry">Try it</button></div><p class="sm mut" style="margin-top:12px">What you say is turned into words by Cloudflare’s AI, inside your own Cloudflare account. The recording is not saved.</p></div>
+  <div class="card"><h2>Voice</h2>${sw('quiet', !store.get('cq_quiet'), 'Speak the answers', 'Turn off to only read them')}<p class="sm mut" style="margin-top:16px">Speed</p><div class="chips">${[[.85, 'Slow'], [1, 'Normal'], [1.15, 'Fast']].map(([v, n]) => `<button class="chip ${(store.get('cq_rate') || 1) === v ? 'on' : ''}" data-a="rate" data-v="${v}">${n}</button>`).join('')}</div><div class="row" style="margin-top:14px"><button class="btn plain" data-a="voicepick">Change voice</button><button class="btn soft" data-a="voicetry">Try it</button></div><p class="sm mut" style="margin-top:12px">Your recording is turned into words on the CORDO server, and is not saved.</p></div>
   <div class="card"><h2>Extra bank holidays</h2><p class="sm mut" style="margin-top:4px">Sri Lanka bank holidays for 2027 are already in. Add any special closing day.</p><div class="chips">${s.holidays.map(d => `<button class="chip on" data-a="delhol" data-v="${d}" aria-label="Remove ${L.fmtDate(d, true)}">${L.fmtDate(d, true)}</button>`).join('')}<button class="chip" data-a="addhol">Add a day</button></div></div>
   ${S.d.sent.length ? `<div class="card"><h2>Last alerts</h2><ul class="ev" style="margin-top:6px">${S.d.sent.slice(0, 6).map(x => `<li><span>${esc(x.title)}</span><span class="mut" style="white-space:nowrap">${{ sent: 'Sent', wait: 'Sending', failed: 'Failed', gone: 'Phone removed' }[x.state]} ${new Date(x.at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: L.TZ })}</span></li>`).join('')}</ul></div>` : ''}
   </div><div class="sec"><h2>My bank accounts</h2><button class="link" data-a="acct">Add</button></div>
   <div class="list">${S.d.accounts.map(a => { const o = S.d.cheques.filter(c => c.accountId === a.id && c.status === 'issued'); return `<button class="it" style="grid-template-columns:1fr auto" data-a="acct" data-id="${a.id}"><span class="w"><span class="b">${esc(a.name)}</span><span class="sm mut">${esc(a.bank)}${a.last4 ? ` ···${esc(a.last4)}` : ''}</span></span><span class="r"><span class="b n">${money(sum(o))}</span><span class="sm mut">${o.length} still to clear</span></span></button>`; }).join('') || '<div class="empty">Add the account you write cheques from.</div>'}</div>
+  <div class="sec"><h2>Security</h2></div><div class="list"><button class="it plainrow" data-a="security"><span class="dt in">${ic('shield')}</span><span class="w"><span class="b">Security</span><span class="sm mut">PIN, ${FACE}, phones, password</span></span><span class="r mut">${ic('right')}</span></button></div>
+  <div class="sec"><h2>Look</h2></div><div class="seg">${[['auto', 'Automatic'], ['light', 'Light'], ['dark', 'Dark']].map(([v, n]) => `<button data-a="theme" data-v="${v}" class="${(store.get('cq_theme') || 'auto') === v ? 'on' : ''}">${n}</button>`).join('')}</div>
   <div class="sec"><h2>More</h2></div><div class="stack"><button class="btn plain" data-a="csv">Download all cheques (Excel / CSV)</button>${DEMO ? '' : '<button class="btn plain" data-a="signout">Sign out</button>'}</div>`;
 }
 async function saveSettings(patch) { const old = S.d.settings, s = L.cleanSettings({ ...old, ...patch }); S.d.settings = s; render(); try { await api('settings', 'PUT', s); } catch (e) { S.d.settings = old; render(); toast(e.message); } }
+
+// ---------- security ----------
+const agoText = t => { const n = Math.round((Date.now() - t) / 60000); return n < 6 ? 'active now' : n < 60 ? `${n} min ago` : n < 1440 ? `${Math.round(n / 60)} h ago` : L.fmtDate(L.localNow(t).date); };
+async function security() {
+  const lockCard = b => `<div class="card"><h2>App lock</h2>${b ? sw('bio', store.get('cq_lock')?.bio, `Open with ${FACE}`, 'Your PIN always works too') : ''}<p class="sm mut" style="margin-top:14px">Lock when I leave the app</p><div class="chips">${LOCKS.map(([n, t]) => `<button class="chip ${G.mins() === n ? 'on' : ''}" data-a="lockmins" data-n="${n}">${t}</button>`).join('')}</div><div class="row" style="margin-top:16px"><button class="btn plain" data-a="newpin">Change PIN</button><button class="btn soft" data-a="locknow">Lock now</button></div></div>`;
+  const draw = (b, d) => openSheet('Security', `<div class="stack">${lockCard(b)}${d ? `<div class="card"><h2>Phones signed in</h2><ul class="ev dev" style="margin-top:6px">${d.devices.map(x => `<li><span><b>${esc(x.device)}${x.me ? ' (this one)' : ''}</b><br><span class="mut">${[x.place, agoText(x.seen), x.alerts ? 'alerts on' : ''].filter(Boolean).map(esc).join(', ')}</span></span>${x.me ? '' : `<button class="link cbad" data-a="kick" data-id="${x.id}">Sign out</button>`}</li>`).join('')}</ul>${d.devices.length > 2 ? '<button class="btn bad" style="margin-top:10px" data-a="kick" data-id="others">Sign out all other phones</button>' : ''}<p class="sm mut" style="margin-top:10px">A phone you sign out also stops getting alerts.</p></div>
+    <button class="btn plain" data-a="newpw">Change password</button><div class="card"><h2>What happened</h2><ul class="ev" style="margin-top:6px">${d.log.slice(0, 12).map(x => `<li><span>${esc(x.text)}<br><span class="mut">${esc(x.device)}</span></span><span class="mut" style="white-space:nowrap">${new Date(x.at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: L.TZ })}</span></li>`).join('') || '<li class="mut">Nothing yet</li>'}</ul></div>` : S.off ? note('', 'warn', 'Phones and password can be changed when you are online.') : '<div class="card"><i class="spin"></i></div>'}</div>`);
+  const b = await G.canBio(); if (!sheet.querySelector('.dev')) draw(b); try { const d = await api('lock/devices'); if (sheet.open && !S.form && sheet.querySelector('h2')?.textContent === 'Security') { const y = sheet.scrollTop; draw(b, d); sheet.scrollTop = y; } } catch (e) { if (e.status === 401) return start(); if (!e.offline) toast(e.message); }
+}
+function theme(v) { if (v) store.set('cq_theme', v === 'auto' ? null : v); window.cqTheme?.(); }
+// hold a cheque to see what you can do with it
+function quick(c) {
+  const nx = L.NEXT[c.dir][c.status], b = (s, cls = 'plain') => (nx.includes(s) ? `<button class="btn ${cls}" data-a="${s === 'given' ? 'give' : 'status'}" data-s="${s}" data-id="${c.id}">${DO[s]}</button>` : '');
+  openSheet(`${esc(c.party)}, ${money(c.amount)}`, `<div class="stack">${b('cleared', 'good')}${b('deposited')}${b('given')}${b('returned', 'bad')}<div class="row"><button class="btn soft" data-a="open" data-id="${c.id}">Details</button><button class="btn soft" data-a="edit" data-id="${c.id}">Edit</button></div></div>`);
+}
 
 // ---------- sheets ----------
 function openSheet(title, html) {
@@ -273,6 +315,7 @@ sheet.addEventListener('click', e => { if (e.target === sheet && !S.form) closeS
 const DO = { deposited: 'Deposited', given: 'Give to someone', cleared: 'Cleared', returned: 'Returned', settled: 'Settled in cash', cancelled: 'Cancelled', hand: 'Back in my hand', issued: 'Back to issued' };
 function openCheque(id) {
   const c = S.d.cheques.find(x => x.id === id); S.current = c?.id; if (!c) return toast('That cheque is not in the list any more.');
+  if (c.wait) return openSheet('Waiting for internet', `<div class="stack"><div class="card"><p class="mut">${c.dir === 'out' ? 'To' : 'From'} <b style="color:var(--ink)">${esc(c.party)}</b></p><p class="n bal" style="margin-bottom:4px">${money(c.amount, false)}</p><p>Cheque ${esc(c.number)}, ${L.fmtDate(c.due, true)}</p></div><p class="mut">It is saved on this phone, and goes out by itself when you are online. Alerts for it start after that.</p><button class="btn soft" data-a="retry">Send now</button><button class="btn bad" data-a="unwait" data-id="${c.id}">Remove it</button></div>`);
   const open = L.isOpen(c), why = open && L.closedReason(c.due, S.d.settings.holidays), t = today(), nx = L.NEXT[c.dir][c.status];
   const btn = (s, cls) => (nx.includes(s) ? `<button class="btn ${cls}" data-a="${s === 'given' ? 'give' : 'status'}" data-s="${s}" data-id="${id}">${DO[s]}</button>` : '');
   const main = open ? `<button class="btn good" data-a="status" data-s="cleared" data-id="${id}">${ic('ok')}Cleared</button><div class="row">${c.status === 'hand' ? btn('deposited', 'soft') + btn('given', 'soft') : ''}</div><div class="row">${btn('returned', 'bad')}${btn('settled', 'plain')}</div><div class="row">${btn('cancelled', 'plain')}${c.status !== 'hand' ? btn('hand', 'plain') : ''}</div>`
@@ -365,6 +408,7 @@ async function saveCheque(form, go, allowDuplicate) {
     if (go === 'next') openScan();
   } catch (e) {
     if (e.status === 401) return start();
+    if (e.offline && !o.id && body.party && !DEMO && (o.dir === 'in' || body.accountId)) { S.wait = [...(S.wait || []), body]; await G.save('cq_wait', S.wait); S.off = true; addWaiting(); closeSheet(); S.tab = 'home'; render(); buzz(14); toast('No internet. Saved on this phone, and it will be sent later.'); if (go === 'next') openScan(); return; }
     if (e.duplicate) { err.innerHTML = `${esc(e.message)}<button type="button" class="btn plain" data-a="dup" data-go="${go}" style="margin-top:10px">It is a different cheque, save it</button>`; }
     else err.textContent = e.message;
     err.scrollIntoView({ block: 'center' });
@@ -373,7 +417,7 @@ async function saveCheque(form, go, allowDuplicate) {
 
 // ---------- scanner ----------
 let cam, scanRun = 0; document.body.insertAdjacentHTML('beforeend', '<input type="file" accept="image/*" id="homef" hidden>');
-const stopCam = () => { cam?.getTracks().forEach(t => t.stop()); cam = null; };
+const stopCam = () => { awake?.release().catch(() => {}); awake = null; cam?.getTracks().forEach(t => t.stop()); cam = null; };
 const FILES = `<input type="file" accept="image/*" capture="environment" id="snap" hidden><input type="file" accept="image/*" id="pickf" hidden>`;
 // the reader works beside the screen; where that is not possible it works on the screen itself
 let wk, wn = 0; const wq = new Map();
@@ -409,7 +453,8 @@ async function openScan(spoken) {
 const lenses = () => { const z = cam?.getVideoTracks()[0]?.getCapabilities?.().zoom; return z ? [z.min < 1 ? z.min : null, 1, 2].filter(v => v != null && v >= Math.min(z.min, 1) && v <= z.max) : []; };
 let zoomNow = 1; const zoomTo = async z => { try { await cam.getVideoTracks()[0].applyConstraints({ advanced: [{ zoom: z }] }); zoomNow = z; const b = scanBox.querySelector('[data-a=lens]'); if (b) b.textContent = `${+z.toFixed(1)}×`; } catch {} };
 const frame = v => { const c = document.createElement('canvas'); c.width = v.videoWidth; c.height = v.videoHeight; c.getContext('2d').drawImage(v, 0, 0); return c; }; // the whole camera picture, also the part outside the screen
-async function live(run, v) { // looks at the camera picture all the time; takes the photo itself when two looks agree
+let awake; const stayOn = async () => { try { awake ||= await navigator.wakeLock?.request('screen'); awake?.addEventListener('release', () => (awake = null)); } catch {} };
+async function live(run, v) { stayOn(); // looks at the camera picture all the time; takes the photo itself when two looks agree
   let last = null, miss = 0, n = 0; const say = t => { const e = scanBox.querySelector('.say span'); if (e && e.textContent !== t) e.textContent = t; };
   while (run === scanRun && scanBox.open && v.isConnected) {
     if (document.hidden || v.readyState < 2) { await wait(300); continue; } const t0 = performance.now(), c = frame(v); let F = []; try { F = await findIn(c, 1600, true); } catch (e) { console.warn(e); return; }
@@ -437,7 +482,7 @@ const jpeg = (src, max, ql) => new Promise((ok, no) => { const k = Math.min(1, m
 const b64 = blob => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result.slice(r.result.indexOf(',') + 1)); r.onerror = no; r.readAsDataURL(blob); });
 // ---------- CORDO's own reader ----------
 let RD, brain; const reader = async () => (RD ||= await import('./reader.js'));
-async function getBrain(fresh) { if (brain && !fresh) return brain; try { brain = await api('brain'); store.set('cq_brain', brain); } catch (e) { if (e.status === 401) throw e; brain ||= store.get('cq_brain') || { layouts: {}, drawers: {}, head: null, marks: [], samples: 0 }; } return brain; }
+async function getBrain(fresh) { if (brain && !fresh) return brain; try { brain = await api('brain'); G.save('cq_brain', brain); } catch (e) { if (e.status === 401) throw e; brain ||= await G.read('cq_brain') || { layouts: {}, drawers: {}, head: null, marks: [], samples: 0 }; } return brain; }
 const drawerKey = async (bank, acc) => hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`cordo:${bank}:${acc}`)));
 const SURE = 0.97; // below this the box is marked for checking
 const scanTop = t => `<div class="stop"><b>${t}</b><button class="cls" data-a="endscan" aria-label="Close">${ic('x')}</button></div>`;
@@ -519,7 +564,7 @@ async function boxesDone() {
   const scan = S.scan, R = await reader(), M = scan.res.micr, B = await getBrain(), hd = B.head?.v === R.VERSION ? B.head : null, box = structuredClone(S.bx);
   scan.res.box = box; scan.taught = !!M?.bank && ['date', 'amount'].every(k => Math.abs(box[k].ang - M.ang) < .06); // a bent cheque is no good example for the next one
   for (const k of ['date', 'amount']) { scan.res[k] = R.readBox(scan.res.I, box[k], k, hd, today(), true); if (scan.res[k].box.framed) box[k] = scan.res[k].box; }
-  if (scan.taught) { const layout = { date: R.toLocal(M, box.date), amount: R.toLocal(M, box.amount) }; B.layouts[M.bank] = layout; store.set('cq_brain', B); api('brain', 'POST', { bank: M.bank, layout }).catch(() => {}); }
+  if (scan.taught) { const layout = { date: R.toLocal(M, box.date), amount: R.toLocal(M, box.amount) }; B.layouts[M.bank] = layout; G.save('cq_brain', B); api('brain', 'POST', { bank: M.bank, layout }).catch(() => {}); }
   endScan(); await formFrom(scan, S.keepForm);
 }
 async function formFrom(scan, keep) {
@@ -557,12 +602,12 @@ const SAY = ['Give me a summary', 'What is due this week?', 'Who owes me the mos
 const examples = () => (S.form ? '<p class="sm mut ex">Say: “amount 45 thousand”, “date 5 January”, “number 4521”, “from City Shoe Shop”, “save”.</p>' : `<div class="scroll ex">${SAY.map(t => `<button class="chip" data-a="saythis" data-v="${esc(t)}">${esc(t)}</button>`).join('')}</div>`);
 const askButtons = () => '<div class="row" style="margin:12px 0 0"><button class="btn plain" data-a="vno">No</button><button class="btn" data-a="vyes">Yes</button></div>';
 const HINT = { idle: 'Tap to talk', wait: 'If your phone asks, tap Allow', hear: 'Listening', blind: 'Speak, then tap when you finish', think: 'One moment', talk: 'Tap to interrupt' };
-function closeVoice() { vt++; hands = false; Talk.drop(); Talk.hush(); S.ask = S.pend = null; const v = $('#voice'); if (v) { v.remove(); S.chat = []; } }
+function closeVoice() { vt++; hands = false; Talk.drop(); Talk.hush(); S.ask = S.pend = null; const v = $('#voice'); if (v) { v.watcher?.destroy(); v.remove(); S.chat = []; } }
 function panel() {
   let v = $('#voice'); if (v) return v; S.chat = []; v = document.createElement('section'); v.id = 'voice'; v.setAttribute('aria-label', 'CORDO assistant');
   v.innerHTML = `<div class="vt"><b>CORDO</b><button class="cls" data-a="hush" aria-label="Close the assistant">${ic('x')}</button></div><div class="vlog" role="log" aria-live="polite"></div><div class="vex"></div>
   <div class="vorb"><button class="orb" data-a="listen" aria-label="Talk"><i></i><i></i><span>${ic('mic')}</span></button><p class="vh"></p></div><form data-f="say"><input name="say" class="inp" placeholder="Or type to me" aria-label="Type to the assistant" autocomplete="off" enterkeyhint="send"></form>`;
-  (sheet.open && !closing ? sheet : document.body).append(v); move(v, [{ transform: 'translateY(40px)', opacity: 0 }, { transform: 'none', opacity: 1 }], 320); mood('idle'); return v;
+  (sheet.open && !closing ? sheet : document.body).append(v); move(v, [{ transform: 'translateY(40px)', opacity: 0 }, { transform: 'none', opacity: 1 }], 320); mood('idle'); if ('CloseWatcher' in window) try { const w = new CloseWatcher(); w.onclose = () => closeVoice(); v.watcher = w; } catch {} return v;
 }
 function mood(m) { const v = $('#voice'); if (!v) return; v.dataset.m = m; v.querySelector('.vh').textContent = HINT[m]; v.style.setProperty('--lv', 0); v.querySelector('.orb').setAttribute('aria-label', m === 'hear' ? 'Finish speaking' : m === 'talk' ? 'Interrupt' : 'Talk'); }
 function line(html, me) { const v = panel(); S.chat.push(`<p class="${me ? 'mine' : 'bot'}">${html}</p>`); S.chat = S.chat.slice(-8); const l = v.querySelector('.vlog'); l.innerHTML = S.chat.join(''); l.scrollTop = l.scrollHeight; }
@@ -578,7 +623,7 @@ async function listen(auto) {
   watchMic();
   const v = panel(), m = v.dataset.m; if (!auto) { buzz(8); Talk.unlock(); missed = 0; } if (m === 'hear' || m === 'blind') { if (!auto) Talk.finish(); return; } if (m === 'think' || (m === 'wait' && !auto)) return;
   Talk.hush(); hands = true; const me = ++vt; if (!S.chat.length && !v.querySelector('.vex').innerHTML) v.querySelector('.vex').innerHTML = examples();
-  if (!S.d.talk || !Talk.canRecord() || S.srOnly) return srWorks() ? browserEar(me) : typeOnly(S.d.talk || DEMO ? 'I can speak, but I cannot listen here. Please type to me.' : 'Listening is not switched on in Cloudflare yet. Please type to me.');
+  if (!S.d.talk || !Talk.canRecord() || S.srOnly) return srWorks() ? browserEar(me) : typeOnly(S.d.talk || DEMO ? 'I can speak, but I cannot listen here. Please type to me.' : 'Listening is not switched on yet. Please type to me.');
   mood('wait'); const r = await Talk.record({ onLevel: x => v.style.setProperty('--lv', x.toFixed(2)), onState: s => me === vt && mood(s === 'blind' ? 'blind' : 'hear') }); if (me !== vt || !$('#voice')) return;
   if (r.error) { hands = false; console.warn(r.detail); return micHelp(r); }
   if (r.nothing) { if (!r.dropped) { hands = false; mood('idle'); if (!auto) voiceBox('I did not hear you. Tap and try again', examples()); } return; }
@@ -687,7 +732,7 @@ function csv() {
   const q = v => { let s = String(v ?? ''); if (/^[=+\-@\t]/.test(s)) s = "'" + s; return `"${s.replace(/"/g, '""')}"`; };
   const rows = [['Type', 'Status', 'Cheque number', 'Amount', 'Cheque date', 'Name', 'Bank', 'Branch', 'My account', 'Given to', 'Given for', 'Given on', 'Received / written on', 'Finished on', 'Note'], ...S.d.cheques.map(c => [c.dir === 'out' ? 'My cheque' : 'Received', L.STATUS[c.status].label, c.number, (c.amount / 100).toFixed(2), c.due, c.party, c.bank, c.branch, c.accountName, c.givenTo, c.givenFor, c.givenOn, c.received, c.closedOn, c.note])];
   const file = new File(['\ufeff' + rows.map(r => r.map(q).join(',')).join('\r\n')], `cheques-${today()}.csv`, { type: 'text/csv' });
-  if (isIOS && navigator.canShare?.({ files: [file] })) return navigator.share({ files: [file] }).catch(() => {});
+  if (isIOS && navigator.canShare?.({ files: [file] })) return G.busy(240000), navigator.share({ files: [file] }).catch(() => {});
   const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
 
@@ -705,11 +750,15 @@ const byId = id => S.d.cheques.find(c => c.id === id);
 const shop = makeShop({ S, $, esc, money, ic, note, api, toast, busy, render: () => render(), goTab, openSheet, closeSheet, chequeForm, setStatus, load, derive, hex, today, listOf });
 const testAll = async () => { const r = DEMO ? { sent: 1 } : await api('push/all', 'POST', {}); if (r.gone) load(); return [r.sent ? `Test sent to ${r.sent} phone${r.sent > 1 ? 's' : ''}.` : '', r.later ? `${r.later} more will get it in a few minutes.` : '', r.gone ? `${r.gone} old phone${r.gone > 1 ? 's' : ''} removed.` : '', r.failed ? `${r.failed} did not accept it. Try again later.` : ''].filter(Boolean).join(' '); };
 const A = {
+  security: () => security(), theme: e => { theme(e.dataset.v); render(); }, lockmins: e => { G.mins(+e.dataset.n); buzz(6); e.parentNode.querySelectorAll('.chip').forEach(x => x.classList.toggle('on', x === e)); }, locknow: () => { closeSheet(); G.now(); },
+  newpin: async () => { const k = await G.oldPin(); if (!k) return; try { await G.setup(k); toast('PIN changed'); } catch (e) { toast(e.message); } }, newpw: () => openSheet('Change password', `<form data-f="newpw"><input type="text" name="username" value="owner" autocomplete="username" hidden><label class="f"><span>Your password now</span><input name="old" type="password" autocomplete="current-password" required></label><label class="f"><span>New password (10 or more characters)</span><input name="pw" type="password" autocomplete="new-password" minlength="10" required></label><p class="sm mut" style="margin:8px 2px 0">All other phones will be signed out.</p><p class="err" id="err" role="alert"></p><button class="btn" style="margin-top:14px">Save</button></form>`),
+  kick: e => { const id = e.dataset.id; if (e.dataset.sure !== '1') { e.dataset.sure = '1'; e.textContent = 'Tap again to sign out'; return; } busy(e, async () => { const r = await api('lock/devices', 'DELETE', { id }); toast(`${r.n} signed out`); await security(); load(); }); },
+  unwait: async e => { S.wait = S.wait.filter(b => b.id !== e.dataset.id); await G.save('cq_wait', S.wait.length ? S.wait : null); S.d.cheques = S.d.cheques.filter(c => c.id !== e.dataset.id); closeSheet(); render(); },
   testall: e => busy(e, async () => toast(await testAll())),  ...shop.A, s_show: e => { hands = false; closeVoice(); if (sheet.open) closeSheet(); if (S.tab !== e.dataset.t) goTab(e.dataset.t); if (e.dataset.id) setTimeout(() => shop.ready() && shop.openOne(e.dataset.id), 260); },
-  usevoice: e => { store.set('cq_voice', e.dataset.v); pickVoice(); A.voicetry(); }, retry: () => (S.d ? load() : start()), forgot: () => gate(S.hello, true),
+  usevoice: e => { store.set('cq_voice', e.dataset.v); pickVoice(); A.voicetry(); }, retry: () => { if (sheet.open) closeSheet(); return S.d ? load() : start(); }, forgot: () => gate(S.hello, true),
   tab: e => goTab(e.dataset.t), view: e => { S.view = e.dataset.v; S.q = ''; render(); }, day: e => { S.day = e.dataset.d; render(); },
   mon: e => { buzz(5); const d = new Date(Date.UTC(+S.month.slice(0, 4), +S.month.slice(5) - 1 + +e.dataset.n, 1)).toISOString().slice(0, 10); S.month = d.slice(0, 7); S.day = S.month === today().slice(0, 7) ? today() : d; render(); move($('.cal'), [{ transform: `translateX(${e.dataset.n * 40}px)`, opacity: 0 }, { transform: 'none', opacity: 1 }], 280); },
-  open: e => openCheque(e.dataset.id), close: () => closeSheet(), scan: openScan, endscan: endScan, shoot, snap: () => $('#snap').click(), pickf: () => $('#pickf').click(),
+  open: e => openCheque(e.dataset.id), close: () => closeSheet(), scan: openScan, endscan: endScan, shoot, snap: () => { G.busy(240000); $('#snap').click(); }, pickf: () => { G.busy(240000); $('#pickf').click(); },
   torch: async e => { const on = e.getAttribute('aria-pressed') !== 'true'; try { await cam.getVideoTracks()[0].applyConstraints({ advanced: [{ torch: on }] }); e.setAttribute('aria-pressed', on); } catch { e.hidden = true; } },
   install: async () => { const p = S.bip; S.bip = null; if (p) { p.prompt(); await p.userChoice; } if (S.guide) installGuide(); },
   type: () => chequeForm({ dir: 'in' }), typescan: () => { const photo = S.pending; S.pending = null; endScan(); chequeForm({ dir: 'in', photo }); },
@@ -719,17 +768,18 @@ const A = {
   del: e => busy(e, () => removeCheque(e.dataset.id)),
   voice: () => listen(), listen: () => listen(), miccheck: () => { mood('idle'); listen(); }, voicepick: () => pickVoice(), voicetry: () => { Talk.unlock(); Talk.say('Hello. I am CORDO. You have two cheques due this week.', { voice: store.get('cq_voice'), rate: store.get('cq_rate') || 1 }); }, rate: e => { store.set('cq_rate', +e.dataset.v); A.voicetry(); render(); }, hush: () => closeVoice(), saythis: e => { Talk.unlock(); vt++; Talk.drop(); obey([e.dataset.v]); }, vyes: () => { vt++; Talk.drop(); Talk.hush(); obey(['yes']); }, vno: () => { vt++; Talk.drop(); Talk.hush(); obey(['no']); },
   boxes: () => { const o = S.form; closeSheet(); showBoxes(o.scan, o); }, boxok: e => busy(e, boxesDone), cropok: e => busy(e, cropDone), turn: () => showCrop(turned(S.crop.c, 1), true), lens: () => { const l = lenses(); zoomTo(l[(l.findIndex(z => Math.abs(z - zoomNow) < .05) + 1) % l.length]); }, which: e => { const i = +e.dataset.i; S.crop.touched = true; S.crop.at = i; S.crop.q = S.crop.found[i].q; drawCrop(); },
-  photo: () => $('#homef').click(), askai: e => askAI(e),
+  photo: () => { G.busy(240000); $('#homef').click(); }, askai: e => askAI(e),
   dup: e => busy(e, () => saveCheque(sheet.querySelector('form'), e.dataset.go, true)),
   fill: e => { const i = sheet.querySelector(`[name=${e.dataset.n}]`); i.value = e.dataset.v; i.closest('.f')?.classList.remove('doubt'); },
   dayn: e => { const n = +e.dataset.n, d = S.d.settings.days; saveSettings({ days: d.includes(n) ? d.filter(x => x !== n) : [...d, n] }); },
   deltime: e => { const k = e.dataset.k, s = S.d.settings; if (s.times.length + s.dueTimes.length < 2) return toast('Keep at least one alert time. Add another one first.'); saveSettings({ [k]: s[k].filter(t => t !== e.dataset.v) }); },
   addtime: e => askOne('Add an alert time', 'time', e.dataset.k, 'time', 'Time', e.dataset.k === 'dueTimes' ? '09:00' : '08:00'), addhol: () => askOne('Add a bank holiday', 'hol', '', 'date', 'Date', today()), delhol: e => saveSettings({ holidays: S.d.settings.holidays.filter(d => d !== e.dataset.v) }),
   acct: e => acctForm(e.dataset.id), delacct: e => busy(e, async () => { await api('accounts/' + e.dataset.id, 'DELETE'); closeSheet(); await load(); toast('Account deleted'); }), csv,
-  signout: e => busy(e, async () => { if (S.sub) await alertsOff(); await api('logout', 'POST', {}); store.set('cq_last', null); store.set('cq_brain', null); brain = null; shop.forget(); S.tab = 'home'; closeVoice(); start(); }),
+  signout: e => busy(e, async () => { if (S.sub) await alertsOff(); await api('logout', 'POST', {}); G.wipe(); S.d = null; S.wait = undefined; brain = null; shop.forget(); S.tab = 'home'; closeVoice(); start(); }),
   sw: e => {
     buzz(6);
     const k = e.dataset.k, on = e.getAttribute('aria-checked') !== 'true';
+    if (k === 'bio') { e.setAttribute('aria-checked', on); return busy(null, async () => { try { await (on ? G.addBio() : G.noBio()); toast(on ? `${FACE[0].toUpperCase() + FACE.slice(1)} is on` : 'Only the PIN is used now'); } catch (x) { e.setAttribute('aria-checked', !on); throw x.status ? x : new Error('It was not turned on. Please try again.'); } }); }
     if (k === 'quiet') { store.set('cq_quiet', on ? null : 1); return render(); }
     if (k.startsWith('form:')) { S.form.acPayee = on; return e.setAttribute('aria-checked', on); }
     if (k.startsWith('mute:')) { const c = byId(k.slice(5)); e.setAttribute('aria-checked', on); return busy(null, async () => { try { await api('cheques/' + c.id, 'PUT', { ...c, muted: !on }); } catch (x) { e.setAttribute('aria-checked', !on); throw x; } await load(); toast(on ? 'Alerts on for this cheque' : 'Alerts off for this cheque'); }); }
@@ -758,11 +808,12 @@ document.addEventListener('submit', e => {
   e.preventDefault(); const f = e.target, k = f.dataset.f, btn = e.submitter || f.querySelector('.btn'), g = n => f.elements[n].value;
   if (k.startsWith('s_')) return busy(btn, () => shop.submit(f)); if (k === 'setup' || k === 'login') return busy(btn, async () => {
     try {
-      if (k === 'setup') { const salt = hex(crypto.getRandomValues(new Uint8Array(16))); await api('setup', 'POST', { code: g('code'), salt, key: await derive(g('pw'), salt) }); }
+      if (k === 'setup' && /^(.)\1+$|password|12345678|qwerty/i.test(g('pw'))) throw new Error('That password is too easy to guess. Choose another.'); if (k === 'setup') { const salt = hex(crypto.getRandomValues(new Uint8Array(16))); await api('setup', 'POST', { code: g('code'), salt, key: await derive(g('pw'), salt) }); }
       else await api('login', 'POST', { key: await derive(g('pw'), S.hello.salt) });
-      await load(); await afterOpen();
+      await ready();
     } catch (x) { const el = $('#err'); if (el) el.textContent = x.message; }
   });
+  if (k === 'newpw') return busy(btn, async () => { try { const h = await api('hello'), salt = hex(crypto.getRandomValues(new Uint8Array(16))); if (/^(.)\1+$|password|12345678|qwerty/i.test(g('pw'))) throw new Error('That password is too easy to guess. Choose another.'); const r = await api('lock/password', 'POST', { old: await derive(g('old'), h.salt), salt, key: await derive(g('pw'), salt) }); closeSheet(); toast(`Password changed.${r.n ? ` ${r.n} other phone${r.n > 1 ? 's' : ''} signed out.` : ''}`); } catch (x) { if (x.status === 401 && /sign in/i.test(x.message)) throw x; $('#err').textContent = x.message; } });
   if (k === 'cheque') return busy(btn, () => saveCheque(f, btn.value));
   if (k === 'say') { const v = g('say').trim(); if (v) { Talk.unlock(); vt++; Talk.drop(); Talk.hush(); hands = false; f.elements.say.blur(); obey([v]); } return; }
   if (k === 'give') return busy(btn, () => setStatus(byId(f.dataset.id), 'given', { givenTo: g('givenTo').trim(), givenFor: f.querySelector('[data-seg] .on').dataset.v, on: g('on') }));
@@ -777,25 +828,26 @@ document.addEventListener('submit', e => {
 });
 // come back to the app: refresh, and follow a tapped alert
 let seen = Date.now();
+document.addEventListener('visibilitychange', () => { if (document.hidden && S.fresh && !S.form && !scanBox.open && !sheet.open && !$('#voice')) location.reload(); });
 document.addEventListener('visibilitychange', () => { if (document.hidden && $('#voice')) { vt++; hands = false; Talk.drop(); Talk.hush(); mood('idle'); } if (!document.hidden && S.d && !scanBox.open && !S.form && Date.now() - seen > 15000) { seen = Date.now(); load(); } });
 if (!DEMO && 'serviceWorker' in navigator) {
   navigator.serviceWorker.register('/sw.js').catch(() => {});
-  navigator.serviceWorker.addEventListener('message', async e => { if (e.data?.fresh && !S.form && !sheet.open && !scanBox.open && scrollY < 40 && performance.now() < 8000) return location.reload(); if (!e.data?.open || !S.d) return; await load(); const id = new URL(e.data.open, location.href).searchParams.get('c'); if (S.form) return; endScan(); if (id) openCheque(id); else { closeSheet(); S.tab = 'home'; render(); } });
+  navigator.serviceWorker.addEventListener('message', async e => { if (e.data?.fresh) { if (!G.typing && !S.form && !scanBox.open && !sheet.open && performance.now() < 8000 && !G.unlocked && document.activeElement?.tagName !== 'INPUT') return location.reload(); S.fresh = true; return; } if (!e.data?.open || !S.d) return; await load(); if (!S.d || S.form) return; endScan(); const p = new URL(e.data.open, location.href).searchParams; if (!p.get('c')) { closeSheet(); S.tab = 'home'; render(); } follow(p); });
 }
 // ---------- fingers: drag a sheet down, swipe a cheque, pull to refresh, swipe the month ----------
-let T0 = null, swiped = 0;
+let T0 = null, swiped = 0, holdT; addEventListener('contextmenu', e => { if (!e.target.closest('input,textarea')) e.preventDefault(); });
 addEventListener('touchstart', e => {
   if (e.touches.length > 1) { T0 = null; return; }
   const t = e.touches[0], el = e.target; T0 = { x: t.clientX, y: t.clientY, at: e.timeStamp, dx: 0, dy: 0, kind: '' };
   if (el.closest('#voice')) { T0 = null; return; }
   if (el.closest('#sheet')) { T0.el = sheet; T0.can = !el.closest('input,select,textarea') && (sheet.scrollTop <= 0 || !!el.closest('.sh')) ? 'sheet' : ''; }
   else if (el.closest('dialog,#voice')) T0 = null;
-  else if ($('#page')) { T0.row = el.closest('[data-swipe]'); T0.cal = el.closest('.cal'); T0.top = scrollY <= 0; }
+  else if ($('#page')) { T0.row = el.closest('[data-swipe]'); if (T0.row) { const q = T0; clearTimeout(holdT); holdT = setTimeout(() => { if (T0 !== q || q.kind) return; T0 = null; swiped = Date.now() + 400; const c = byId(q.row.dataset.swipe); if (c && !sheet.open) { buzz(18); quick(c); } }, 480); } T0.cal = el.closest('.cal'); T0.top = scrollY <= 0; }
 }, { passive: true });
 addEventListener('touchmove', e => {
   if (!T0) return; const t = e.touches[0], q = T0; q.px = q.lx ?? q.x; q.py = q.ly ?? q.y; q.pt = q.lt ?? q.at; q.lx = t.clientX; q.ly = t.clientY; q.lt = e.timeStamp; q.dx = t.clientX - q.x; q.dy = t.clientY - q.y;
   if (!q.kind) {
-    if (Math.hypot(q.dx, q.dy) < 8) return; const side = Math.abs(q.dx) > Math.abs(q.dy) * 1.2;
+    if (Math.hypot(q.dx, q.dy) < 8) return; clearTimeout(holdT); const side = Math.abs(q.dx) > Math.abs(q.dy) * 1.2;
     q.kind = q.can === 'sheet' && !side && q.dy > 0 ? 'sheet' : q.row && side && q.dx < 0 ? 'row' : q.cal && side ? 'cal' : q.top && !side && q.dy > 0 && !q.el ? 'pull' : 'none';
     if (q.kind === 'none') { T0 = null; return; } if (q.kind === 'row') { q.w = q.row.offsetWidth; q.it = q.row.querySelector('.it'); q.row.classList.add('sl'); }
   }
@@ -805,6 +857,7 @@ addEventListener('touchmove', e => {
   if (q.kind === 'pull') { q.p = Math.min(110, q.dy * .45); $('#page').style.transform = `translateY(${q.p}px)`; const r = $('#ptr'); r.style.opacity = Math.min(1, q.p / 60); r.firstChild.style.transform = `rotate(${q.p * 4}deg)`; if (q.p > 62 !== !!q.go) { q.go = q.p > 62; buzz(8); } }
 }, { passive: false });
 async function lift(e) {
+  clearTimeout(holdT);
   const q = T0; T0 = null; if (!q || !q.kind) return; swiped = Date.now(); const stop = e.type === 'touchcancel', v = q.lt > q.pt ? (q.ly - q.py) / (q.lt - q.pt) : 0;
   if (q.kind === 'sheet') { const at = Math.max(0, q.dy); if (!stop && !S.form && (at > 130 || (v > .55 && at > 30))) { sheet.style.transform = `translateY(${at}px)`; return closeSheet(at); } const from = sheet.style.transform; sheet.style.transform = ''; move(sheet, [{ transform: from }, { transform: 'none' }], 380); }
   if (q.kind === 'row') {
@@ -822,5 +875,5 @@ async function lift(e) {
   }
 }
 addEventListener('touchend', lift); addEventListener('touchcancel', lift);
-addEventListener('click', e => { if (Date.now() - swiped < 350 && e.target.closest('[data-swipe],.cal')) { e.stopPropagation(); e.preventDefault(); } }, true);
+addEventListener('click', e => { if (Date.now() - swiped < 350 && e.target.closest('[data-swipe],.cal,#sheet')) { e.stopPropagation(); e.preventDefault(); } }, true);
 start();

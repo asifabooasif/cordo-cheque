@@ -1,13 +1,112 @@
-{ "id": "/", "name": "CORDO Cheque", "short_name": "Cheques", "description": "Scan cheques and get an alert before every due date.",
-  "start_url": "/", "scope": "/", "display": "standalone", "orientation": "portrait", "background_color": "#f5f5f7", "theme_color": "#f5f5f7", "categories": ["finance", "business"], "lang": "en",
-  "icons": [
-    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
-    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
-    { "src": "/icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" } ],
-  "shortcuts": [
-    { "name": "Scan a cheque", "short_name": "Scan", "url": "/?go=scan", "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }] },
-    { "name": "Calendar", "url": "/?go=cal", "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }] } ],
-  "screenshots": [
-    { "src": "/shots/home.png", "sizes": "780x1688", "type": "image/png", "form_factor": "narrow", "label": "See what is due next" },
-    { "src": "/shots/calendar.png", "sizes": "780x1688", "type": "image/png", "form_factor": "narrow", "label": "Cheque calendar with bank holidays" },
-    { "src": "/shots/alerts.png", "sizes": "780x1688", "type": "image/png", "form_factor": "narrow", "label": "Alerts your way" } ] }
+{
+ "id": "/",
+ "name": "CORDO Cheque",
+ "short_name": "Cheques",
+ "description": "Scan cheques and get an alert before every due date.",
+ "start_url": "/",
+ "scope": "/",
+ "display": "standalone",
+ "orientation": "portrait",
+ "background_color": "#f5f5f7",
+ "theme_color": "#f5f5f7",
+ "categories": [
+  "finance",
+  "business"
+ ],
+ "lang": "en",
+ "icons": [
+  {
+   "src": "/icons/icon-192.png",
+   "sizes": "192x192",
+   "type": "image/png"
+  },
+  {
+   "src": "/icons/icon-512.png",
+   "sizes": "512x512",
+   "type": "image/png"
+  },
+  {
+   "src": "/icons/maskable-512.png",
+   "sizes": "512x512",
+   "type": "image/png",
+   "purpose": "maskable"
+  }
+ ],
+ "shortcuts": [
+  {
+   "name": "Scan a cheque",
+   "short_name": "Scan",
+   "url": "/?go=scan",
+   "icons": [
+    {
+     "src": "/icons/icon-192.png",
+     "sizes": "192x192"
+    }
+   ]
+  },
+  {
+   "name": "Add by hand",
+   "short_name": "Add",
+   "url": "/?go=add",
+   "icons": [
+    {
+     "src": "/icons/icon-192.png",
+     "sizes": "192x192"
+    }
+   ]
+  },
+  {
+   "name": "Calendar",
+   "url": "/?go=cal",
+   "icons": [
+    {
+     "src": "/icons/icon-192.png",
+     "sizes": "192x192"
+    }
+   ]
+  }
+ ],
+ "screenshots": [
+  {
+   "src": "/shots/home.png",
+   "sizes": "780x1688",
+   "type": "image/png",
+   "form_factor": "narrow",
+   "label": "See what is due next"
+  },
+  {
+   "src": "/shots/calendar.png",
+   "sizes": "780x1688",
+   "type": "image/png",
+   "form_factor": "narrow",
+   "label": "Cheque calendar with bank holidays"
+  },
+  {
+   "src": "/shots/alerts.png",
+   "sizes": "780x1688",
+   "type": "image/png",
+   "form_factor": "narrow",
+   "label": "Alerts your way"
+  }
+ ],
+ "share_target": {
+  "action": "/share",
+  "method": "POST",
+  "enctype": "multipart/form-data",
+  "params": {
+   "files": [
+    {
+     "name": "photo",
+     "accept": [
+      "image/*"
+     ]
+    }
+   ]
+  }
+ },
+ "display_override": [
+  "standalone"
+ ],
+ "prefer_related_applications": false,
+ "dir": "ltr"
+}
