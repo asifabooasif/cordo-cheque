@@ -633,7 +633,7 @@ async function act(r, heard) {
     case 'undo': if (!S.undo) return answer('There is nothing to undo.'); { const u = S.undo; S.undo = null; $('#toast').classList.remove('on'); await u(); return answer('Undone.'); }
     case 'close': if (sheet.open) { closeSheet(); return answer('Closed. Anything else?'); } hands = false; return answer('OK.', '', '', { end: true });
     case 'tab': if (sheet.open) closeSheet(); if (S.tab !== r.tab) goTab(r.tab); return answer({ cal: 'Here is your calendar.', set: 'Here are your alerts and accounts.', home: 'Here is the home screen.', list: 'Here are your cheques.' }[r.tab]);
-    case 'shop': if (sheet.open) closeSheet(); if (!inShop()) goTab('s_over'); if (!S.d.shop) return answer('The shop link is coming soon. It is not connected yet.'); if (!shop.ready()) { await wait(900); if (!shop.ready()) return answer('Here is the shop. Enter your PIN to open it.'); } return answer(esc(shop.talk(' shop summary ', null, true).text));
+    case 'shop': if (sheet.open) closeSheet(); if (!inShop()) goTab('s_over'); if (!S.d.shop) return answer('The shop section is coming soon.'); if (!shop.ready()) { await wait(900); if (!shop.ready()) return answer('Here is the shop. Enter your PIN to open it.'); } return answer(esc(shop.talk(' shop summary ', null, true).text));
     case 'scan': closeVoice(); if (sheet.open) closeSheet(); S.viaVoice = true; if (!store.get('cq_quiet')) Talk.say('Point at the cheque.', { voice: store.get('cq_voice') }); return openScan(true);
     case 'list': if (sheet.open) closeSheet(); S.tab = 'list'; S.q = r.q || ''; if (r.view) S.view = r.view; render(); return answer('Here they are.');
     case 'open': return single('open', c => { openCheque(c.id); return reply(A1.about(c, ' ', vctx())); });

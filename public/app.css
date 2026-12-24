@@ -179,8 +179,8 @@ body.shopside nav .on{color:var(--ac)}
 .pin{margin-top:14px;text-align:center;padding:26px 20px}.pin h2{margin:12px 0 4px}.pin .inp{max-width:220px;margin:14px auto 0;display:block;text-align:center;font-size:24px;letter-spacing:.3em}.pin .inp::placeholder{letter-spacing:0;font-size:17px}.pin .btn{margin-top:14px}.pi{display:inline-grid;place-items:center;width:56px;height:56px;border-radius:18px;background:var(--acs);color:var(--ac)}
 .it.tick{grid-template-columns:28px 1fr auto}.it.tick>i{display:grid;place-items:center;width:28px;height:28px;border-radius:9px;border:2px solid #c9c9d4;color:transparent}.it.tick>i .ic{width:18px;height:18px}.it.tick[aria-checked=true]>i{background:var(--ac);border-color:var(--ac);color:#fff}
 .dock{position:sticky;bottom:calc(var(--nav) + 8px);margin-top:14px;padding-right:76px}
-.how.long{margin:14px 0 18px;overflow-wrap:anywhere}.spin{display:block;width:34px;height:34px;margin:0 auto 14px;border-radius:50%;border:4px solid var(--acs);border-top-color:var(--ac);animation:spin .8s linear infinite}
+.spin{display:block;width:34px;height:34px;margin:0 auto 14px;border-radius:50%;border:4px solid var(--acs);border-top-color:var(--ac);animation:spin .8s linear infinite}
 a.btn{text-decoration:none}
 body.shopside .note.info{color:#07524b}
 .sides small{margin-left:7px;font-size:11.5px;font-weight:600;border-radius:7px;padding:2px 7px;background:#dff1ee;color:#0b6b63}
-.soon .tag{display:table;margin:14px auto 0}.soon ul{list-style:none;margin:18px 0 6px;padding:0;text-align:left;display:grid;gap:12px}.soon li{display:flex;gap:10px;align-items:center}.soon li .ic{color:var(--ac);width:20px;height:20px}
+.soon{text-align:center;padding:26vh 0 0}.soon h2{margin-top:16px;font-size:24px}
