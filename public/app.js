@@ -1,0 +1,699 @@
+// CORDO Cheque :: app.js  Screens of the phone app.
+import * as L from './logic.js';
+import { api, DEMO } from './api.js';
+import { understand, matchName } from './voice.js';
+
+const $ = s => document.querySelector(s), app = $('#app'), sheet = $('#sheet'), scanBox = $('#scan');
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const S = { d: null, tab: 'home', off: false, sub: null, q: '', view: 'open', month: '', day: '', form: null };
+const today = () => L.localNow().date;
+const money = (c, s = true) => L.fmtMoney(c, s);
+const store = { get: k => { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } }, set: (k, v) => { try { v === null ? localStorage.removeItem(k) : localStorage.setItem(k, JSON.stringify(v)); } catch {} } };
+const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const installed = () => navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
+
+const P = {
+  home: '<path d="M4 11 12 4l8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z"/>', list: '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h6M7 14h3M16 14h1"/>',
+  scan: '<path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2M4 12h16"/>', cal: '<rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M8 3v4M16 3v4"/>',
+  mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>', light: '<path d="M13 3 5 14h6l-1 7 8-11h-6z"/>', bell: '<path d="M6 16V11a6 6 0 1 1 12 0v5l1.5 2h-15zM10 21h4"/>', x: '<path d="M6 6l12 12M18 6 6 18"/>', warn: '<path d="M12 4 2.8 19.5h18.4zM12 10v4M12 17v.2"/>', ok: '<path d="m5 13 4 4L19 7"/>', left: '<path d="m15 5-7 7 7 7"/>', right: '<path d="m9 5 7 7-7 7"/>',
+};
+const ic = n => `<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${P[n]}</svg>`;
+const note = (kind, icon, html) => `<div class="note ${kind}">${ic(icon)}<div class="x">${html}</div></div>`;
+
+// ---------- movement ----------
+const calm = matchMedia('(prefers-reduced-motion: reduce)'), SPRING = 'cubic-bezier(.22,1,.36,1)';
+const move = (el, frames, ms, o = {}) => el.animate(frames, { duration: calm.matches ? 1 : ms, easing: SPRING, ...o });
+const buzz = (n = 8) => { try { navigator.vibrate?.(n); } catch {} };
+const isAndroid = /Android/.test(navigator.userAgent);
+let toastT, closing;
+function toast(text, undo) {
+  const t = $('#toast'); (sheet.open && !closing ? sheet : scanBox.open ? scanBox : document.body).append(t);
+  t.innerHTML = `<span>${esc(text)}</span>${undo ? '<button>Undo</button>' : ''}`; t.classList.add('on'); S.undo = undo || null;
+  if (undo) t.querySelector('button').onclick = () => { t.classList.remove('on'); undo(); };
+  clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), undo ? 7000 : 3600);
+}
+async function busy(btn, fn) {
+  if (btn?.disabled) return; const old = btn?.innerHTML; if (btn) { btn.disabled = true; btn.setAttribute('aria-busy', 'true'); }
+  try { return await fn(); } catch (e) { if (e.status === 401 && S.d) return start(); toast(e.message); if (e.status === 409 && !e.duplicate) load(); }
+  finally { if (btn?.isConnected) { btn.disabled = false; btn.removeAttribute('aria-busy'); btn.innerHTML = old; } }
+}
+
+// ---------- loading ----------
+async function load() {
+  try { S.d = await api('state'); S.off = false; store.set('cq_last', { ...S.d, at: Date.now() }); }
+  catch (e) { if (e.status === 401) { store.set('cq_last', null); return start(); } if (!e.offline && S.d) toast(e.message); S.off = true; S.d ||= store.get('cq_last'); if (!S.d) return offline(e.message); }
+  render(); badge();
+  if (S.want) { const w = S.want; S.want = null; openCheque(w); }
+}
+const badge = () => { const n = S.d.cheques.filter(c => L.isOpen(c) && !c.muted && c.due <= today()).length; if ('setAppBadge' in navigator) (n ? navigator.setAppBadge(n) : navigator.clearAppBadge()).catch(() => {}); };
+const blank = () => { $('#splash')?.remove(); $('#mic')?.remove(); closeVoice(); S.last = null; };
+function offline(m) { blank(); app.innerHTML = `<div class="gate"><h1>Can't connect</h1><p class="mut" style="margin:10px 0 22px">${esc(m)}</p><button class="btn" data-a="retry">Try again</button></div>`; }
+
+async function start() {
+  if (sheet.open) sheet.close(); S.d = store.get('cq_last');
+  if (S.d) { // open at once with what this phone already has, then refresh quietly
+    render(); const go = afterOpen(true); await load(); await go; return S.d && !S.off ? readSub() : undefined;
+  }
+  let h; try { h = await api('hello'); } catch (e) { return offline(e.message); }
+  if (h.signedIn) { await load(); afterOpen(); return; }
+  store.set('cq_last', null);
+  if (isIOS && !installed() && !S.skip) return installGuide();
+  gate(h);
+}
+function installGuide() {
+  blank();
+  app.innerHTML = `<div class="gate"><img src="/icons/icon.svg" alt=""><h1>Put CORDO Cheque on your iPhone</h1><p class="mut" style="margin-top:10px">Alerts only work from the Home Screen app, so do this first.</p>
+  <ol class="steps"><li><span>Tap the <b>Share</b> button in Safari.</span></li><li><span>Choose <b>Add to Home Screen</b>. If you see <b>Open as Web App</b>, keep it on. Then tap <b>Add</b>.</span></li><li><span>Open <b>Cheques</b> from your Home Screen.</span></li></ol>
+  <button class="btn plain" data-a="skip">Continue in Safari without alerts</button></div>`;
+}
+function gate(h, reset) {
+  const fresh = !h.setup || reset; S.hello = h; blank();
+  app.innerHTML = `<form class="gate" data-f="${fresh ? 'setup' : 'login'}"><img src="/icons/icon.svg" alt=""><h1>${reset ? 'Choose a new password' : fresh ? 'Set up your app' : 'Welcome back'}</h1>
+  ${fresh && !h.codeSet ? '<div style="margin-top:18px">' + note('', 'warn', 'Add <b>SETUP_CODE</b> in Cloudflare first, then reload this page.') + '</div>' : ''}
+  ${fresh ? '<label class="f"><span>Setup code (the SETUP_CODE you saved in Cloudflare)</span><input name="code" type="password" autocomplete="off" required></label>' : ''}
+  <input type="text" name="username" value="owner" autocomplete="username" hidden>
+  <label class="f"><span>${fresh ? 'New password (8 or more characters)' : 'Password'}</span><input name="pw" type="password" autocomplete="${fresh ? 'new-password' : 'current-password'}" minlength="8" required></label>
+  <p class="err" id="err" role="alert"></p><button class="btn" style="margin-top:14px">${fresh ? 'Save and open' : 'Sign in'}</button>
+  ${fresh ? (reset ? '<button type="button" class="link" data-a="retry">Back</button>' : '') : '<button type="button" class="link" data-a="forgot" style="margin-top:8px">Forgot password</button>'}</form>`;
+}
+const hex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
+async function derive(pw, salt) { // the password itself never leaves the phone
+  const k = await crypto.subtle.importKey('raw', new TextEncoder().encode(pw), 'PBKDF2', false, ['deriveBits']);
+  return hex(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: new TextEncoder().encode(salt), iterations: 310000 }, k, 256));
+}
+async function afterOpen(quick) {
+  const p = new URLSearchParams(location.search); if (!DEMO && location.search) history.replaceState(null, '', '/');
+  if (p.get('c')) { if (byId(p.get('c'))) openCheque(p.get('c')); else if (quick) S.want = p.get('c'); }
+  if (p.get('go') === 'scan') openScan(); else if (ORDER.includes(p.get('go'))) { S.tab = p.get('go'); render(); }
+  if (!quick) await readSub();
+}
+
+// ---------- alerts on this phone ----------
+const pushAble = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+const keyBytes = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+const b64u = b => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+async function sendSub(sub) {
+  const old = store.get('cq_ep');
+  await api('push', 'POST', { endpoint: sub.endpoint, p256dh: b64u(sub.getKey('p256dh')), auth: b64u(sub.getKey('auth')), old, device: isIOS ? 'iPhone' : /Android/.test(navigator.userAgent) ? 'Android phone' : 'Computer' });
+  store.set('cq_ep', sub.endpoint); S.sub = sub;
+}
+async function readSub() { // also repairs the link if the phone changed its alert address
+  if (DEMO || !pushAble()) return;
+  try {
+    const r = await navigator.serviceWorker.ready; let s = await r.pushManager.getSubscription();
+    if (s && s.options?.applicationServerKey && b64u(s.options.applicationServerKey) !== S.d.pushKey) { await s.unsubscribe(); s = null; }
+    if (!s && Notification.permission === 'granted' && store.get('cq_ep')) s = await r.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(S.d.pushKey) });
+    if (s && store.get('cq_ep')) { S.sub = s; if (!S.off && (s.endpoint !== store.get('cq_ep') || !S.d.devices.some(d => s.endpoint.endsWith(d.tail)))) { await sendSub(s); await load(); } }
+  } catch (e) { console.warn(e); }
+  if (S.d) render();
+}
+async function alertsOn() {
+  if (DEMO) { S.sub = { endpoint: 'demo' }; render(); return toast('Preview only. The real app asks iPhone for permission here.'); }
+  if (!pushAble()) throw new Error(isIOS && !installed() ? 'Open the app from your Home Screen first. Safari does not allow alerts.' : 'This phone or browser does not support alerts. An iPhone needs iOS 16.4 or newer.');
+  if (await Notification.requestPermission() !== 'granted') throw new Error('Alerts are blocked. On iPhone: Settings, Notifications, Cheques, Allow Notifications.');
+  const r = await navigator.serviceWorker.ready;
+  await sendSub(await r.pushManager.getSubscription() || await r.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(S.d.pushKey) }));
+  await load(); await api('push/test', 'POST', { endpoint: S.sub.endpoint }); toast('Alerts are on. A test alert is on its way.');
+}
+async function alertsOff() {
+  const ep = S.sub?.endpoint || store.get('cq_ep'); if (!DEMO) { await api('push/off', 'POST', { endpoint: ep }); await S.sub?.unsubscribe?.(); }
+  store.set('cq_ep', null); S.sub = null; await load(); toast('Alerts are off on this phone.');
+}
+
+// ---------- pieces ----------
+const kind = c => (c.dir === 'out' ? 'out' : c.status === 'given' ? 'giv' : 'in');
+const late = c => L.isOpen(c) && L.bankDay(c.due, S.d.settings.holidays) < today();
+function row(c) {
+  const open = L.isOpen(c), k = c.status === 'returned' || late(c) ? 'bad' : open ? kind(c) : 'off';
+  const who = c.dir === 'out' ? 'To ' + c.party : c.party;
+  const sub = !open ? L.STATUS[c.status].label : c.status === 'given' ? 'Gave to ' + c.givenTo : c.dir === 'out' ? c.accountName : c.status === 'deposited' ? 'Deposited' : c.bank || 'In my hand';
+  const h = `<button class="it" data-a="open" data-id="${c.id}"><span class="dt ${k}"><b class="n">${+c.due.slice(8)}</b>${L.fmtDate(c.due).split(' ')[2]}</span><span class="w"><span class="b">${esc(who)}</span><span class="sm mut n">${esc(c.number)} · ${esc(sub)}</span></span>
+  <span class="r"><span class="b n">${money(c.amount)}</span><span class="sm ${k === 'bad' ? 'cbad' : 'mut'}">${open ? L.whenText(c.due, today()) : L.fmtDate(c.due)}</span></span></button>`;
+  return `<div class="rw" ${open ? `data-swipe="${c.id}"` : ''}>${open ? `<span class="und" aria-hidden="true">Cleared${ic('ok')}</span>` : ''}${h}</div>`;
+}
+const listOf = a => `<div class="list">${a.map(row).join('')}</div>`;
+const sum = a => a.reduce((t, c) => t + c.amount, 0);
+const NAV = [['home', 'Home', 'home'], ['list', 'Cheques', 'list'], ['scan', 'Scan', 'scan'], ['cal', 'Calendar', 'cal'], ['set', 'Alerts', 'bell']];
+const TITLE = { home: 'Cheques', list: 'Cheques', cal: 'Calendar', set: 'Alerts' }, ORDER = ['home', 'list', 'cal', 'set'], scrolls = {};
+function shell() { // the bars are drawn once and stay still; only the page inside changes
+  if ($('#page')) return; $('#splash')?.remove();
+  app.innerHTML = `<header id="bar" aria-hidden="true"><b></b></header><div id="ptr" aria-hidden="true"><i></i></div><main class="wrap" id="page"></main>
+  <nav aria-label="Main"><div><em id="pill"></em>${NAV.map(([k, t, i]) => (k === 'scan' ? `<button class="go" data-a="scan"><i>${ic(i)}</i>${t}</button>` : `<button data-a="tab" data-t="${k}">${ic(i)}${t}</button>`)).join('')}</div></nav>`;
+  document.body.append(Object.assign(document.createElement('button'), { id: 'mic', innerHTML: ic('mic') })); $('#mic').dataset.a = 'voice'; $('#mic').setAttribute('aria-label', 'Speak a command');
+  onScroll();
+}
+function render() {
+  if (!S.d) return;
+  shell(); const page = $('#page'), moved = S.last && S.last !== S.tab, dir = Math.sign(ORDER.indexOf(S.tab) - ORDER.indexOf(S.last));
+  const chips = page.querySelector('.scroll')?.scrollLeft;
+  page.innerHTML = `${S.off ? `<div style="margin-bottom:14px">${note('', 'warn', 'No internet. Showing what was saved last time; changes are paused. <button class="link" data-a="retry">Try again</button>')}</div>` : ''}${{ home, list: cheques, cal: calendar, set: settings }[S.tab]()}`;
+  if (chips && !moved) page.querySelector('.scroll').scrollLeft = chips;
+  if (S.last !== S.tab) {
+    document.querySelectorAll('nav [data-t]').forEach(b => { const on = b.dataset.t === S.tab; b.classList.toggle('on', on); on ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'); });
+    $('#pill').style.transform = `translateX(${NAV.findIndex(n => n[0] === S.tab) * 100}%)`; $('#bar b').textContent = TITLE[S.tab];
+    scrollTo(0, scrolls[S.tab] || 0); if (moved) move(page, [{ transform: `translateX(${dir * 28}px)`, opacity: 0 }, { transform: 'none', opacity: 1 }], 260);
+  }
+  S.last = S.tab;
+}
+function onScroll() { if (S.tab === S.last) scrolls[S.tab] = scrollY; $('#bar')?.classList.toggle('on', scrollY > 44); }
+addEventListener('scroll', onScroll, { passive: true });
+
+// ---------- home ----------
+function shortNotes() {
+  const t = today(), out = [];
+  for (const a of S.d.accounts) {
+    if (a.balance === null || a.balance === undefined) continue;
+    let left = a.balance;
+    for (const c of S.d.cheques.filter(c => c.dir === 'out' && c.status === 'issued' && c.accountId === a.id && c.due <= L.addDays(t, 14))) {
+      left -= c.amount;
+      if (left < 0) { const all = S.d.cheques.filter(x => x.dir === 'out' && x.status === 'issued' && x.accountId === a.id && x.due <= c.due); out.push(note('bad', 'warn', `<b>${esc(a.name)} will be short by <span class="n">${money(sum(all) - a.balance)}</span></b><br>when cheque ${esc(c.number)} falls due on ${L.fmtDate(c.due)}.`)); break; }
+    }
+  }
+  return out.join('');
+}
+function home() {
+  const t = today(), all = S.d.cheques, open = all.filter(L.isOpen), lateL = open.filter(late), next = open.filter(c => !late(c)), ret = all.filter(c => c.status === 'returned');
+  const wk = next.filter(c => c.due <= L.addDays(t, 7)), cin = wk.filter(c => c.dir === 'in' && c.status !== 'given'), cout = wk.filter(c => c.dir === 'out');
+  let h = `<div class="top"><div><h1>Cheques</h1><p class="mut">${L.fmtDate(t, true)}</p></div>${S.sub || S.off ? '' : `<button class="chip on" data-a="on">${ic('bell')}Turn on alerts</button>`}</div><div class="stack">`;
+  if (S.bip && !installed()) h += note('info', 'home', `<b>Install the app on this phone</b><br>It opens full screen from your Home Screen.<button class="btn" data-a="install">Install</button>`);
+  h += shortNotes();
+  if (!all.length) return h + `<div class="card empty"><h2>Scan your first cheque</h2><p>Point the camera at a cheque. The app reads the number, amount and date, and reminds you ${S.d.settings.days.length ? `from ${S.d.settings.days[0]} days before` : 'before it is due'}.</p><button class="btn" data-a="scan">${ic('scan')}Scan a cheque</button><button class="link" data-a="type" style="margin-top:8px">Type it instead</button></div></div>`;
+  const hero = next[0];
+  if (hero) h += `<button class="leaf" data-a="open" data-id="${hero.id}"><span class="t"><span>Next: due ${L.whenText(hero.due, t)}</span><span>${L.fmtDate(hero.due)}</span></span><span class="a n" style="display:block">${money(hero.amount)}</span><span class="p" style="display:block">${hero.dir === 'out' ? 'You pay ' + esc(hero.party) : hero.status === 'given' ? `${esc(hero.party)}, given to ${esc(hero.givenTo)}` : 'From ' + esc(hero.party)}</span><span class="m"><span class="n">${esc(hero.number)}</span><span>${esc(hero.dir === 'out' ? hero.accountName : hero.bank)}</span></span></button>`;
+  h += `<div class="tot"><div class="card"><span class="sm mut">Coming in, 7 days</span><b class="n cin">${money(sum(cin))}</b><span class="sm mut">${cin.length} received</span></div><div class="card"><span class="sm mut">Going out, 7 days</span><b class="n cout">${money(sum(cout))}</b><span class="sm mut">${cout.length} of my own</span></div></div></div>`;
+  const sec = (title, a, extra = '') => (a.length ? `<div class="sec"><h2>${title}</h2><span class="sm mut n">${extra}</span></div>${listOf(a)}` : '');
+  h += sec('Did these clear?', lateL, 'Swipe left if cleared') + sec('Returned, still to settle', ret, money(sum(ret)));
+  const soon = next.filter(c => c.due <= L.addDays(t, 3)), week = next.filter(c => c.due > L.addDays(t, 3) && c.due <= L.addDays(t, 7)), rest = next.filter(c => c.due > L.addDays(t, 7));
+  h += sec('Next 3 days', soon) + sec('Later this week', week) + sec('After that', rest.slice(0, 6));
+  if (rest.length > 6) h += `<button class="btn soft" style="margin-top:10px" data-a="tab" data-t="list">See all ${open.length} open cheques</button>`;
+  if (!open.length && !ret.length) h += `<div class="card empty" style="margin-top:12px"><h2>Nothing is due</h2><p>Every cheque is finished.</p></div>`;
+  return h;
+}
+
+// ---------- cheque list ----------
+const VIEWS = { open: ['All open', L.isOpen], hand: ['In my hand', c => c.status === 'hand' || c.status === 'deposited'], given: ['Given on', c => c.status === 'given'], issued: ['My cheques', c => c.status === 'issued'], returned: ['Returned', c => c.status === 'returned'], done: ['Finished', c => ['cleared', 'settled', 'cancelled'].includes(c.status)] };
+function found() {
+  const q = S.q.trim().toLowerCase(), qn = q.replace(/[,\s]|rs\.?/g, '');
+  const a = S.d.cheques.filter(c => (q ? [c.party, c.givenTo, c.bank, c.number, c.accountName, c.note, L.fmtDate(c.due, true)].some(x => String(x || '').toLowerCase().includes(q)) || (/^\d+(\.\d+)?$/.test(qn) && (c.amount / 100).toFixed(2).startsWith(qn)) : VIEWS[S.view][1](c)));
+  return S.view === 'done' && !q ? a.reverse() : a;
+}
+const results = () => { const a = found(); return a.length ? `<div class="sec"><span class="sm mut">${a.length} cheque${a.length > 1 ? 's' : ''}</span><span class="sm b n">${[['in', 'In'], ['out', 'Out']].map(([d, t]) => { const x = a.filter(c => c.dir === d); return x.length ? `<span class="c${d}">${t} ${money(sum(x))}</span>` : ''; }).filter(Boolean).join(' &nbsp; ')}</span></div>${listOf(a)}` : `<div class="empty"><h2>${S.q ? 'No cheque matches' : 'Nothing here'}</h2><p>${S.q ? 'Try a name, cheque number or amount.' : 'Cheques will show here when they reach this step.'}</p></div>`; };
+const cheques = () => `<div class="top"><h1>Cheques</h1><button class="link" data-a="type">Type one in</button></div><input class="inp" type="search" id="q" placeholder="Name, number or amount" aria-label="Search cheques" value="${esc(S.q)}">
+  <div class="scroll" style="margin-top:12px">${Object.entries(VIEWS).map(([k, v]) => `<button class="chip ${S.view === k && !S.q ? 'on' : ''}" data-a="view" data-v="${k}">${v[0]}<span class="n">${S.d.cheques.filter(v[1]).length}</span></button>`).join('')}</div><div id="res">${results()}</div>`;
+
+// ---------- calendar ----------
+function calendar() {
+  const t = today(), hol = S.d.settings.holidays; S.month ||= t.slice(0, 7); S.day ||= t;
+  const first = S.month + '-01', pad = (L.weekday(first) + 6) % 7, days = new Date(Date.UTC(+S.month.slice(0, 4), +S.month.slice(5), 0)).getUTCDate();
+  const by = {}; for (const c of S.d.cheques) if (L.isOpen(c)) (by[c.due] ||= []).push(c);
+  let g = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(x => `<small>${x}</small>`).join('') + '<span></span>'.repeat(pad);
+  for (let i = 1; i <= days; i++) { const d = `${S.month}-${String(i).padStart(2, '0')}`, a = by[d] || [];
+    g += `<button data-a="day" data-d="${d}" class="n ${L.closedReason(d, hol) ? 'shutday' : ''} ${d === t ? 'now' : ''} ${d === S.day ? 'on' : ''}" aria-label="${L.fmtDate(d)}, ${a.length} cheques">${i}<span>${[...new Set(a.map(kind))].map(k => `<i class="${k}"></i>`).join('')}</span></button>`; }
+  const a = S.d.cheques.filter(c => c.due === S.day), why = L.closedReason(S.day, hol), m = S.d.cheques.filter(c => L.isOpen(c) && c.due.startsWith(S.month));
+  const title = new Date(first + 'T00:00Z').toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+  return `<div class="top"><h1>${title}</h1><div style="display:flex;gap:8px"><button class="cls" data-a="mon" data-n="-1" aria-label="Previous month">${ic('left')}</button><button class="cls" data-a="mon" data-n="1" aria-label="Next month">${ic('right')}</button></div></div>
+  <div class="card" style="padding:10px"><div class="cal">${g}</div></div>
+  <p class="sm mut" style="margin:12px 4px"><span class="cin b n">In ${money(sum(m.filter(c => c.dir === 'in' && c.status !== 'given')))}</span> &nbsp; <span class="cout b n">Out ${money(sum(m.filter(c => c.dir === 'out')))}</span> &nbsp; Grey days: bank closed</p>
+  ${S.month + '-31' > L.HOLIDAYS_KNOWN_TO ? note('', 'warn', 'Bank holidays for this year are not in the app yet, so only weekends are grey.') : ''}
+  <div class="sec"><h2>${L.fmtDate(S.day)}</h2><span class="sm mut">${why ? `${esc(why)}. Bank opens ${L.fmtDate(L.bankDay(S.day, hol))}` : ''}</span></div>${a.length ? listOf(a) : '<div class="card mut">No cheques on this day.</div>'}`;
+}
+
+// ---------- alerts and settings ----------
+const sw = (k, on, title, sub) => `<button class="sw" role="switch" aria-checked="${!!on}" data-a="sw" data-k="${k}"><span><span class="b" style="display:block">${title}</span>${sub ? `<span class="sm mut">${sub}</span>` : ''}</span><i></i></button>`;
+function settings() {
+  const s = S.d.settings, now = L.localNow(), nx = L.nextAlert(S.d.cheques, s, now), alive = S.d.beat && Date.now() - S.d.beat < 10 * 60000 || DEMO;
+  const times = (k, a) => `<div class="chips">${a.map(t => `<button class="chip on" data-a="deltime" data-k="${k}" data-v="${t}" aria-label="Remove ${L.fmtTime(t)}">${L.fmtTime(t)} ${ic('x').replace('class="ic"', 'class="ic" style="width:16px;height:16px"')}</button>`).join('')}${a.length < 6 ? `<button class="chip" data-a="addtime" data-k="${k}">Add a time</button>` : ''}</div>`;
+  return `<div class="top"><h1>Alerts</h1></div><div class="stack">
+  ${S.sub ? note('ok', 'ok', `<b>Alerts are on for this phone</b><br>${nx ? `Next: ${L.whenText(nx.date, now.date)}, ${L.fmtTime(nx.time)}. ${esc(nx.count > 1 ? nx.count + ' alerts' : nx.first.title)}` : 'No alerts are waiting.'}<div class="row"><button class="btn soft" data-a="test">Send a test</button><button class="btn plain" data-a="off">Turn off</button></div>`)
+    : note('info', 'bell', `<b>Get alerts on this phone</b><br>They arrive on the lock screen even when the app is closed.<button class="btn" data-a="on">Turn on alerts</button>`)}
+  ${alive || S.off ? '' : note('bad', 'warn', `<b>The alert clock is not running</b><br>${S.d.beat ? `It last ran ${new Date(S.d.beat).toLocaleString('en-GB', { timeZone: L.TZ })}.` : 'If you just installed the app, wait up to 15 minutes.'} Check the Cron Trigger in Cloudflare.`)}
+  <div class="card"><h2>When</h2><p class="sm mut" style="margin-top:12px">Days before the due date</p><div class="chips">${[7, 5, 4, 3, 2, 1, 0].map(n => `<button class="chip ${s.days.includes(n) ? 'on' : ''}" aria-pressed="${s.days.includes(n)}" data-a="dayn" data-n="${n}">${n ? n + (n > 1 ? ' days' : ' day') : 'Due day'}</button>`).join('')}</div>
+  <p class="sm mut" style="margin-top:16px">Time on each of those days</p>${times('times', s.times)}<p class="sm mut" style="margin-top:16px">Extra alerts on the due day only</p>${times('dueTimes', s.dueTimes)}</div>
+  <div class="card"><h2>What</h2>${sw('received', s.received, 'Cheques I received', 'In my hand or deposited')}${sw('given', s.given, 'Cheques I gave on', 'Used to pay a supplier or an expense')}${sw('issued', s.issued, 'My own cheques', 'So money is ready in the account')}${sw('overdue', s.overdue, 'Ask until I mark it', 'Daily reminder for cheques past their date')}</div>
+  <div class="card"><h2>How</h2>${sw('style', s.style === 'summary', 'One alert for all cheques', 'Off: a separate alert for each cheque')}${sw('hideAmounts', s.hideAmounts, 'Hide amounts on the lock screen')}</div>
+  ${readerCard()}
+  <div class="card"><h2>Voice</h2>${sw('quiet', !store.get('cq_quiet'), 'Speak the answers', 'Your voice is turned into text by the phone or its browser (Apple or Google)')}</div>
+  <div class="card"><h2>Extra bank holidays</h2><p class="sm mut" style="margin-top:4px">Sri Lanka bank holidays for 2027 are already in. Add any special closing day.</p><div class="chips">${s.holidays.map(d => `<button class="chip on" data-a="delhol" data-v="${d}" aria-label="Remove ${L.fmtDate(d, true)}">${L.fmtDate(d, true)}</button>`).join('')}<button class="chip" data-a="addhol">Add a day</button></div></div>
+  ${S.d.sent.length ? `<div class="card"><h2>Last alerts</h2><ul class="ev" style="margin-top:6px">${S.d.sent.slice(0, 6).map(x => `<li><span>${esc(x.title)}</span><span class="mut" style="white-space:nowrap">${{ sent: 'Sent', wait: 'Sending', failed: 'Failed', gone: 'Phone removed' }[x.state]} ${new Date(x.at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: L.TZ })}</span></li>`).join('')}</ul></div>` : ''}
+  </div><div class="sec"><h2>My bank accounts</h2><button class="link" data-a="acct">Add</button></div>
+  <div class="list">${S.d.accounts.map(a => { const o = S.d.cheques.filter(c => c.accountId === a.id && c.status === 'issued'); return `<button class="it" style="grid-template-columns:1fr auto" data-a="acct" data-id="${a.id}"><span class="w"><span class="b">${esc(a.name)}</span><span class="sm mut">${esc(a.bank)}${a.last4 ? ` ···${esc(a.last4)}` : ''}</span></span><span class="r"><span class="b n">${money(sum(o))}</span><span class="sm mut">${o.length} still to clear</span></span></button>`; }).join('') || '<div class="empty">Add the account you write cheques from.</div>'}</div>
+  <div class="sec"><h2>More</h2></div><div class="stack"><button class="btn plain" data-a="csv">Download all cheques (Excel / CSV)</button>${DEMO ? '' : '<button class="btn plain" data-a="signout">Sign out</button>'}</div>`;
+}
+async function saveSettings(patch) { const old = S.d.settings, s = L.cleanSettings({ ...old, ...patch }); S.d.settings = s; render(); try { await api('settings', 'PUT', s); } catch (e) { S.d.settings = old; render(); toast(e.message); } }
+
+// ---------- sheets ----------
+function openSheet(title, html) {
+  if (closing) { closing.cancel(); closing = null; } sheet.classList.remove('bye'); document.body.append($('#toast')); const vo = $('#voice'); if (vo) document.body.append(vo);
+  sheet.innerHTML = `<div class="sh">${S.form ? '' : '<span class="grab"></span>'}<h2>${title}</h2><span style="flex:1"></span><button class="cls" data-a="voice" aria-label="Speak a command">${ic('mic')}</button><button class="cls" data-a="close" aria-label="Close">${ic('x')}</button></div>${html}`;
+  sheet.classList.toggle('stay', !!S.form); sheet.scrollTop = 0;
+  if (vo) sheet.append(vo);
+  if (!sheet.open) { sheet.showModal(); document.documentElement.classList.add('hold'); if (innerWidth < 700) move(sheet, [{ transform: 'translateY(100%)' }, { transform: 'none' }], 420); else move(sheet, [{ transform: 'scale(.96)', opacity: 0 }, { transform: 'none', opacity: 1 }], 220); }
+}
+function closeSheet(from = 0) {
+  if (!sheet.open || closing) return; sheet.classList.add('bye'); S.form = null;
+  const a = closing = move(sheet, innerWidth < 700 ? [{ transform: `translateY(${from}px)` }, { transform: 'translateY(100%)' }] : [{ opacity: 1 }, { opacity: 0 }], 230, { easing: 'cubic-bezier(.4,0,.9,.6)', fill: 'forwards' });
+  a.onfinish = () => { if (closing !== a) return; closing = null; sheet.close(); a.cancel(); };
+}
+sheet.addEventListener('cancel', e => { e.preventDefault(); closeSheet(); }); // Android back button and Escape
+sheet.addEventListener('close', () => { if (sheet.open) return; closing = null; document.body.append($('#toast')); if ($('#voice')) document.body.append($('#voice')); sheet.innerHTML = ''; sheet.className = ''; sheet.style.transform = ''; document.documentElement.classList.remove('hold'); });
+sheet.addEventListener('click', e => { if (e.target === sheet && !S.form) closeSheet(); });
+
+const DO = { deposited: 'Deposited', given: 'Give to someone', cleared: 'Cleared', returned: 'Returned', settled: 'Settled in cash', cancelled: 'Cancelled', hand: 'Back in my hand', issued: 'Back to issued' };
+function openCheque(id) {
+  const c = S.d.cheques.find(x => x.id === id); S.current = c?.id; if (!c) return toast('That cheque is not in the list any more.');
+  const open = L.isOpen(c), why = open && L.closedReason(c.due, S.d.settings.holidays), t = today(), nx = L.NEXT[c.dir][c.status];
+  const btn = (s, cls) => (nx.includes(s) ? `<button class="btn ${cls}" data-a="${s === 'given' ? 'give' : 'status'}" data-s="${s}" data-id="${id}">${DO[s]}</button>` : '');
+  const main = open ? `<button class="btn good" data-a="status" data-s="cleared" data-id="${id}">${ic('ok')}Cleared</button><div class="row">${c.status === 'hand' ? btn('deposited', 'soft') + btn('given', 'soft') : ''}</div><div class="row">${btn('returned', 'bad')}${btn('settled', 'plain')}</div><div class="row">${btn('cancelled', 'plain')}${c.status !== 'hand' ? btn('hand', 'plain') : ''}</div>`
+    : `<p class="sm mut">${c.status === 'returned' ? 'What happened next?' : 'Marked by mistake? Change it back.'}</p>` + nx.filter(s => s !== 'given' || c.givenTo).map(s => `<button class="btn ${s === 'cleared' || s === 'settled' ? 'good' : 'plain'}" data-a="status" data-s="${s}" data-id="${id}">${s === 'given' ? 'Still with ' + esc(c.givenTo) : DO[s]}</button>`).join('');
+  openSheet(c.dir === 'out' ? 'My cheque' : 'Received cheque', `<div class="stack">
+    <div class="card"><p class="mut">${c.dir === 'out' ? 'To' : 'From'} <b style="color:var(--ink)">${esc(c.party)}</b></p><p class="n" style="font-size:32px;font-weight:700;letter-spacing:-.025em;margin:2px 0 6px;overflow-wrap:anywhere">${money(c.amount, false)}</p><p class="b ${late(c) || c.status === 'returned' ? 'cbad' : ''}">${open ? `${c.due < t ? '' : 'Due '}${L.whenText(c.due, t)}, ${L.fmtDate(c.due, true)}` : `${L.STATUS[c.status].label}${c.closedOn ? ' on ' + L.fmtDate(c.closedOn, true) : ''}`}</p></div>
+    ${why ? note('', 'warn', `The bank is closed that day (${esc(why)}). It opens on <b>${L.fmtDate(L.bankDay(c.due, S.d.settings.holidays))}</b>.`) : ''}
+    ${c.acPayee && c.status === 'given' ? note('', 'warn', `This cheque is crossed <b>A/C Payee Only</b>, so ${esc(c.givenTo)} may not be able to bank it.`) : ''}
+    ${main}
+    <div class="card"><dl class="dl" style="margin:0"><dt>Cheque number</dt><dd class="n">${esc(c.number)}</dd><dt>Bank</dt><dd>${esc(c.dir === 'out' ? `${c.accountName} (${c.bank})` : [c.bank, c.branch].filter(Boolean).join(', ') || 'Not entered')}</dd><dt>Status</dt><dd>${L.STATUS[c.status].label}</dd>${!open ? `<dt>Cheque date</dt><dd>${L.fmtDate(c.due, true)}</dd>` : ''}${c.givenTo ? `<dt>Given to</dt><dd>${esc(c.givenTo)}, ${{ supplier: 'supplier payment', expense: 'expense', other: 'other' }[c.givenFor]}${c.givenOn ? ', ' + L.fmtDate(c.givenOn) : ''}</dd>` : ''}${c.received ? `<dt>${c.dir === 'out' ? 'Written on' : 'Received on'}</dt><dd>${L.fmtDate(c.received, true)}</dd>` : ''}${c.acPayee ? '<dt>Crossing</dt><dd>A/C Payee Only</dd>' : ''}${c.note ? `<dt>Note</dt><dd>${esc(c.note)}</dd>` : ''}</dl></div>
+    ${open ? `<div class="card" style="padding:4px 16px">${sw('mute:' + id, !c.muted, 'Alerts for this cheque')}</div>` : ''}
+    <div class="card" id="hist" hidden></div>
+    <div class="row"><button class="btn soft" data-a="edit" data-id="${id}">Edit</button><button class="btn plain" data-a="del" data-id="${id}">Delete</button></div></div>`);
+  api('cheques/' + id).then(r => { const h = $('#hist'); if (h && r.events?.length) { h.hidden = false; h.innerHTML = `<h2>History</h2><ul class="ev" style="margin-top:6px">${r.events.map(e => `<li><span>${esc(e.text)}</span><span class="mut" style="white-space:nowrap">${new Date(e.at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: L.TZ })}</span></li>`).join('')}</ul>`; } }).catch(() => {});
+}
+async function setStatus(c, s, extra = {}) { // the screen changes at once; the server confirms behind it
+  const was = { ...c }, on = extra.on || today(); buzz(s === 'cleared' ? 14 : 8);
+  if (S.off) throw new Error('No internet connection. Nothing was changed.');
+  Object.assign(c, { status: s, closedOn: L.STATUS[s].open ? '' : on }, s === 'given' ? { givenTo: extra.givenTo || c.givenTo, givenFor: extra.givenFor || c.givenFor || 'other', givenOn: on } : s === 'hand' ? { givenTo: '', givenFor: '', givenOn: '' } : {});
+  closeSheet(); render(); badge();
+  const sent = api(`cheques/${c.id}/status`, 'POST', { status: s, from: was.status, ...extra });
+  toast(`${c.number}: ${s === 'given' ? 'given to ' + c.givenTo : L.STATUS[s].label.toLowerCase()}`, L.NEXT[c.dir][s].includes(was.status) ? () => busy(null, async () => { await sent; await api(`cheques/${c.id}/status`, 'POST', { status: was.status, from: s, givenTo: was.givenTo, givenFor: was.givenFor, on: was.status === 'given' ? was.givenOn : was.closedOn }); await load(); }) : null);
+  try { await sent; await load(); } catch (e) { Object.assign(c, was); render(); badge(); throw e; }
+}
+const people = f => [...S.d.cheques.reduce((m, c) => { const v = f(c); if (v) m.set(v, (m.get(v) || 0) + 1); return m; }, new Map())].sort((a, b) => b[1] - a[1]).map(x => x[0]);
+const pick = (name, a) => (a.length ? `<div class="chips">${a.slice(0, 5).map(v => `<button type="button" class="chip" data-a="fill" data-n="${name}" data-v="${esc(v)}">${esc(v)}</button>`).join('')}</div>` : '');
+function giveForm(c) {
+  openSheet('Give this cheque', `<form data-f="give" data-id="${c.id}"><p class="mut">${money(c.amount, false)}, due ${L.fmtDate(c.due)}</p>
+  ${c.acPayee ? `<div style="margin-top:12px">${note('', 'warn', 'This cheque is crossed <b>A/C Payee Only</b>. The bank normally pays it only to the name written on it, so the other person may not be able to use it.')}</div>` : ''}
+  <label class="f"><span>Who are you giving it to?</span><input name="givenTo" maxlength="80" required autocomplete="off"></label>${pick('givenTo', people(x => x.givenTo))}
+  <div class="f"><span>What for?</span><div class="seg" data-seg="givenFor"><button type="button" class="on" data-v="supplier">Supplier</button><button type="button" data-v="expense">Expense</button><button type="button" data-v="other">Other</button></div></div>
+  <label class="f"><span>Date given</span><input name="on" type="date" value="${today()}" required></label><button class="btn" style="margin-top:20px">Save</button></form>`);
+}
+
+// ---------- add / edit form (also the "check what was read" step after a scan) ----------
+function chequeForm(o) { // o: {id?, dir, values, doubts, checks, photo(blob), scanned}
+  S.form = { ...o, doubts: o.doubts || {} }; const v = o.values || {};
+  const ed = !!o.id, D = S.form.doubts, dir = o.dir;
+  const fld = (k, label, input, cls = '') => `<label class="f ${cls} ${D[k] ? 'doubt' : ''}" data-k="${k}"><span>${label}</span>${input}${D[k] ? `<em>${esc(D[k])}</em>` : ''}</label>`;
+  const url = o.photo ? URL.createObjectURL(o.photo) : '';
+  const n = Object.keys(D).length;
+  openSheet(ed ? 'Edit cheque' : o.scanned ? 'Check and save' : 'New cheque', `<form data-f="cheque" novalidate>
+  ${url ? `<img class="pic" src="${url}" alt="Your cheque photo"><p class="sm mut" style="margin:6px 2px 0">Only for checking. The photo is not saved.</p>` : ''}
+  ${(o.checks || []).map(x => `<div style="margin-top:12px">${note('bad', 'warn', esc(x))}</div>`).join('')}
+  ${o.scanned ? `<div style="margin-top:12px">${n ? note('', 'warn', `<b>Check ${n === 1 ? 'the marked box' : `the ${n} marked boxes`}</b> against your cheque before saving.`) : note('ok', 'ok', o.by === 'ai' ? 'Google AI: figures and words match. Compare once with the cheque, then save.' : 'Compare the amount and date with the cheque, then save.')}</div>` : ''}
+  ${o.scanned && o.scan ? `<div class="row" style="margin-top:10px"><button type="button" class="btn plain" data-a="boxes">Fix the boxes</button>${S.d.ai && o.by !== 'ai' ? '<button type="button" class="btn soft" data-a="askai">Ask Google AI</button>' : ''}</div>` : ''}
+  ${ed ? '' : `<div class="seg" data-seg="dir" style="margin-top:14px"><button type="button" data-v="in" class="${dir === 'in' ? 'on' : ''}">I received it</button><button type="button" data-v="out" class="${dir === 'out' ? 'on' : ''}">I wrote it</button></div>`}
+  ${fld('amount', 'Amount (Rs)', `<input name="amount" class="n" inputmode="decimal" autocomplete="off" value="${v.amount ? money(v.amount, false).slice(3) : ''}">`, 'big')}
+  ${fld('due', 'Cheque date', `<input name="due" type="date" value="${v.due || ''}">`)}<p class="sm mut" id="dhint" style="margin:6px 2px 0"></p>
+  ${fld('number', 'Cheque number', `<input name="number" class="n" inputmode="numeric" autocomplete="off" maxlength="12" value="${esc(v.number)}">`)}
+  <div id="side">${sideFields(dir, v, D)}</div>
+  <details ${v.note || ed ? 'open' : ''} style="margin-top:16px"><summary class="link" style="padding:10px 2px">More details</summary>
+  <label class="f"><span>${dir === 'out' ? 'Written on' : 'Received on'}</span><input name="received" type="date" value="${v.received ?? today()}"></label>
+  <label class="f"><span>Note</span><textarea name="note" maxlength="500">${esc(v.note)}</textarea></label>
+  <div class="card" style="padding:2px 16px;margin-top:14px">${sw('form:acPayee', v.acPayee, 'Crossed A/C Payee Only', 'Only the named person can bank it')}</div></details>
+  <p class="err" id="err" role="alert"></p><button class="btn" name="go" value="save" style="margin-top:12px">${ed ? 'Save changes' : 'Save cheque'}</button>${o.scanned && !ed ? '<button class="btn soft" name="go" value="next" style="margin-top:10px">Save and scan the next one</button>' : ''}</form>`);
+  S.form.acPayee = !!v.acPayee; dueHint();
+}
+function sideFields(dir, v, D) {
+  const f = (k, l, i) => `<label class="f ${D[k] ? 'doubt' : ''}" data-k="${k}"><span>${l}</span>${i}${D[k] ? `<em>${esc(D[k])}</em>` : ''}</label>`;
+  if (dir === 'out') return f('payee', 'Written to', `<input name="party" maxlength="80" autocomplete="off" value="${esc(v.party ?? v.payee)}">`) + pick('party', people(c => c.dir === 'out' && c.party)) +
+    (S.d.accounts.length ? `<label class="f"><span>From my account</span><select name="accountId">${S.d.accounts.length > 1 ? '<option value="">Choose</option>' : ''}${S.d.accounts.map(a => `<option value="${a.id}" ${a.id === v.accountId ? 'selected' : ''}>${esc(a.name)} (${esc(a.bank)})</option>`).join('')}</select></label>`
+      : `<div style="margin-top:14px">${note('info', 'bell', 'First add the account you write cheques from.')}</div><label class="f"><span>Account name</span><input name="acName" maxlength="40" placeholder="NDB private" autocomplete="off"></label><label class="f"><span>Bank</span><input name="acBank" list="banks" value="${esc(v.bank)}" autocomplete="off"></label>${bankList()}`);
+  return f('drawer', 'Who gave it to you', `<input name="party" maxlength="80" autocomplete="off" value="${esc(v.party ?? v.drawer)}">`) + pick('party', people(c => c.dir === 'in' && c.party)) +
+    f('bank', 'Bank', `<input name="bank" maxlength="60" list="banks" autocomplete="off" value="${esc(v.bank)}">`) + bankList() + `<label class="f"><span>Branch</span><input name="branch" maxlength="60" autocomplete="off" value="${esc(v.branch)}"></label>`;
+}
+const bankList = () => `<datalist id="banks">${Object.values(L.BANKS).sort().map(b => `<option value="${b}">`).join('')}</datalist>`;
+function dueHint() {
+  const f = sheet.querySelector('form[data-f=cheque]'), h = $('#dhint'); if (!f || !h) return; const d = f.due.value, s = S.d.settings;
+  if (!L.validDate(d)) { h.textContent = ''; return; }
+  const why = L.closedReason(d, s.holidays), nx = L.nextAlert([{ id: 'x', dir: S.form.dir, status: L.firstStatus(S.form.dir), due: d, amount: 1, number: '', party: '', bank: '' }], s, L.localNow());
+  h.textContent = `${L.fmtDate(d, true)}, ${L.whenText(d, today())}.${why ? ` Bank closed (${why}), opens ${L.fmtDate(L.bankDay(d, s.holidays))}.` : ''}${nx ? ` First alert ${L.fmtDate(nx.date)}, ${L.fmtTime(nx.time)}.` : ''}`;
+}
+async function saveCheque(form, go, allowDuplicate) {
+  const o = S.form, g = n => form.elements[n]?.value ?? '', err = $('#err'); err.textContent = '';
+  const body = { id: o.id || (o.newId ||= crypto.randomUUID()), dir: o.dir, number: g('number'), amount: L.parseMoney(g('amount')), due: g('due'), party: g('party'), bank: g('bank'), branch: g('branch'), accountId: g('accountId'), received: g('received'), note: g('note'), acPayee: o.acPayee, muted: o.values?.muted, scanned: o.scanned, spoken: o.spoken, allowDuplicate };
+  try {
+    if (o.dir === 'out' && !S.d.accounts.length) {
+      if (!g('acName').trim() || !g('acBank').trim()) throw new Error('Enter your account name and bank.');
+      const chk = L.cleanCheque({ ...body, accountId: 'x' }, [{ id: 'x', bank: 'x' }]); if (chk.error) throw new Error(chk.error);
+      const a = await api('accounts', 'POST', { name: g('acName'), bank: g('acBank') }); S.d.accounts.push({ id: a.id, name: g('acName'), bank: g('acBank'), last4: '' }); o.madeAccount = body.accountId = a.id;
+    }
+    if (!body.accountId && o.madeAccount) body.accountId = o.madeAccount;
+    const v = L.cleanCheque(body, S.d.accounts); if (v.error) throw new Error(v.error);
+    const r = await api(o.id ? 'cheques/' + o.id : 'cheques', o.id ? 'PUT' : 'POST', body), id = o.id || r.id;
+    if (o.scan) learn(o, body).catch(e => console.warn(e));
+    closeSheet(); if (!o.id) S.tab = 'home'; buzz(14); await load();
+    const c = S.d.cheques.find(x => x.id === id), nx = c && L.isOpen(c) && !o.id && L.nextAlert([c], S.d.settings, L.localNow());
+    toast((o.id ? 'Changes saved.' : `Saved.${nx ? ` First alert ${L.fmtDate(nx.date)}, ${L.fmtTime(nx.time)}.` : ''}`));
+    if (go === 'next') openScan();
+  } catch (e) {
+    if (e.status === 401) return start();
+    if (e.duplicate) { err.innerHTML = `${esc(e.message)}<button type="button" class="btn plain" data-a="dup" data-go="${go}" style="margin-top:10px">It is a different cheque, save it</button>`; }
+    else err.textContent = e.message;
+    err.scrollIntoView({ block: 'center' });
+  }
+}
+
+// ---------- scanner ----------
+let cam, scanRun = 0;
+const stopCam = () => { cam?.getTracks().forEach(t => t.stop()); cam = null; };
+const FILES = `<input type="file" accept="image/*" capture="environment" id="snap" hidden><input type="file" accept="image/*" id="pickf" hidden>`;
+async function openScan() {
+  closeVoice();
+  const run = ++scanRun; if (!scanBox.open) { scanBox.showModal(); move(scanBox, [{ transform: 'translateY(100%)' }, { transform: 'none' }], 380); }
+  scanBox.innerHTML = `<div class="stop"><b>Scan a cheque</b><span style="display:flex;gap:10px"><button class="cls" data-a="torch" aria-label="Light" aria-pressed="false" hidden>${ic('light')}</button><button class="cls" data-a="endscan" aria-label="Close">${ic('x')}</button></span></div><video playsinline muted autoplay></video><div class="guide"></div><p class="say">Fit the whole cheque inside the frame</p>
+  <div class="sbot"><button class="side" data-a="pickf">Photos</button><button class="shut" data-a="shoot" aria-label="Take the photo" disabled></button><button class="side" data-a="typescan">Type it</button></div>${FILES}`;
+  try {
+    const st = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 3840 }, height: { ideal: 2160 } } });
+    if (run !== scanRun || !scanBox.open) return st.getTracks().forEach(t => t.stop());
+    stopCam(); cam = st; const v = scanBox.querySelector('video'); v.srcObject = st; await v.play().catch(() => {});
+    const b = scanBox.querySelector('.shut'); if (b) b.disabled = false;
+    if (st.getVideoTracks()[0].getCapabilities?.().torch) scanBox.querySelector('[data-a=torch]').hidden = false;
+  } catch {
+    if (run !== scanRun || !scanBox.open) return;
+    scanBox.querySelector('.guide').remove(); scanBox.querySelector('video').remove(); const b = scanBox.querySelector('.shut'); b.disabled = false; b.dataset.a = 'snap';
+    scanBox.querySelector('.say').textContent = 'Tap the round button to take the photo with your camera.';
+  }
+}
+scanBox.addEventListener('cancel', e => { e.preventDefault(); endScan(); });
+function endScan() { scanRun++; stopCam(); if (scanBox.open) scanBox.close(); }
+scanBox.addEventListener('close', () => { scanRun++; stopCam(); document.body.append($('#toast')); scanBox.innerHTML = ''; });
+function shoot() { // keep only what is inside the frame, plus a small margin
+  const v = scanBox.querySelector('video'), g = scanBox.querySelector('.guide').getBoundingClientRect(), b = v.getBoundingClientRect();
+  if (!v.videoWidth) return; buzz(12); const k = Math.max(b.width / v.videoWidth, b.height / v.videoHeight), ox = (b.width - v.videoWidth * k) / 2, oy = (b.height - v.videoHeight * k) / 2, m = g.height * .12;
+  const x = Math.max(0, (g.left - b.left - m - ox) / k), y = Math.max(0, (g.top - b.top - m - oy) / k), w = Math.min(v.videoWidth - x, (g.width + 2 * m) / k), h = Math.min(v.videoHeight - y, (g.height + 2 * m) / k);
+  const c = document.createElement('canvas'); c.width = w; c.height = h; c.getContext('2d').drawImage(v, x, y, w, h, 0, 0, w, h); stopCam(); readCanvas(c);
+}
+async function readFile(file) {
+  const u = URL.createObjectURL(file), i = new Image(); i.src = u;
+  try { await i.decode(); } catch { URL.revokeObjectURL(u); return toast('That picture could not be opened. Try another one.'); }
+  const k = Math.min(1, 2400 / Math.max(i.naturalWidth, i.naturalHeight)), c = document.createElement('canvas'); c.width = i.naturalWidth * k; c.height = i.naturalHeight * k; c.getContext('2d').drawImage(i, 0, 0, c.width, c.height); URL.revokeObjectURL(u); stopCam(); readCanvas(c);
+}
+const jpeg = (src, max, ql) => new Promise((ok, no) => { const k = Math.min(1, max / Math.max(src.width, src.height)), c = document.createElement('canvas'); c.width = Math.round(src.width * k); c.height = Math.round(src.height * k); const x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(src, 0, 0, c.width, c.height); c.toBlob(b => (b ? ok(b) : no(new Error('The photo could not be prepared.'))), 'image/jpeg', ql); });
+const b64 = blob => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result.slice(r.result.indexOf(',') + 1)); r.onerror = no; r.readAsDataURL(blob); });
+// ---------- CORDO's own reader ----------
+let RD, brain; const reader = async () => (RD ||= await import('./reader.js'));
+async function getBrain(fresh) { if (brain && !fresh) return brain; try { brain = await api('brain'); store.set('cq_brain', brain); } catch (e) { if (e.status === 401) throw e; brain ||= store.get('cq_brain') || { layouts: {}, drawers: {}, head: null, marks: [], samples: 0 }; } return brain; }
+const drawerKey = async (bank, acc) => hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`cordo:${bank}:${acc}`)));
+const SURE = 0.97; // below this the box is marked for checking
+const scanTop = t => `<div class="stop"><b>${t}</b><button class="cls" data-a="endscan" aria-label="Close">${ic('x')}</button></div>`;
+async function readCanvas(c) {
+  const run = ++scanRun; if (!scanBox.open) scanBox.showModal();
+  scanBox.innerHTML = `${scanTop('Reading your cheque')}<img class="still" src="${c.toDataURL('image/jpeg', .7)}" alt="Your cheque"><div class="beam"></div><div class="read" role="status"><b>Reading number, date and amount</b><p style="opacity:.8;margin-top:4px">On this phone. The photo is not sent or saved.</p></div>`;
+  let photo;
+  try {
+    photo = await jpeg(c, 1200, .72); S.pending = photo; const ai = await jpeg(c, 1800, .86); const [R, B] = await Promise.all([reader(), getBrain()]);
+    await new Promise(r => setTimeout(r, 60)); // let the picture appear before the heavy work
+    const k = Math.min(1, 2000 / c.width), w = Math.round(c.width * k), h = Math.round(c.height * k), x = Object.assign(document.createElement('canvas'), { width: w, height: h }).getContext('2d', { willReadFrequently: true }); x.imageSmoothingQuality = 'high'; x.drawImage(c, 0, 0, w, h);
+    const res = R.readCheque(x.getImageData(0, 0, w, h).data, w, h, B, today()); if (run !== scanRun) return;
+    const vx = Math.round(w * .46), z = Object.assign(document.createElement('canvas'), { width: w - vx, height: h }); z.getContext('2d').drawImage(x.canvas, -vx, 0);
+    const scan = { res, photo, ai, w, h, vx, url: z.toDataURL('image/jpeg', .85) }; // the date and amount are on the right side, so that part is shown large S.pending = null;
+    if (!res.known || (!res.amount.value && !res.date.value)) return showBoxes(scan); endScan(); await formFrom(scan);
+  } catch (e) {
+    if (run !== scanRun) return; if (e.status === 401) { endScan(); return start(); } console.warn(e);
+    scanBox.querySelector('.beam')?.remove(); const rd = scanBox.querySelector('.read'); if (rd) rd.innerHTML = `<p style="margin-bottom:14px">This photo could not be read. Try more light, or type it.</p><div class="row"><button class="btn soft" data-a="scan">Scan again</button><button class="btn" data-a="typescan">Type it</button></div>`;
+  }
+}
+// show where the date and amount are; needed once for each bank
+function showBoxes(scan, keep) {
+  S.scan = scan; S.keepForm = keep || null; const b = scan.res.box, bank = L.BANKS[scan.res.micr?.bank], pc = (v, t) => (v / t * 100).toFixed(2) + '%';
+  if (!scanBox.open) scanBox.showModal();
+  scanBox.innerHTML = `${scanTop(bank ? esc(bank) : 'Show the boxes')}<div class="tch"><div class="pad" style="aspect-ratio:${scan.w - scan.vx}/${scan.h}"><img src="${scan.url}" alt="Your cheque">${['date', 'amount'].map(k => `<div class="bx ${k}" data-k="${k}" style="left:${pc(Math.max(0, b[k].x - scan.vx), scan.w - scan.vx)};top:${pc(b[k].y, scan.h)};width:${pc(b[k].w, scan.w - scan.vx)};height:${pc(b[k].h, scan.h)}"><b>${k === 'date' ? 'Date' : 'Amount'}</b><i></i></div>`).join('')}</div></div>
+  <div class="read" style="bottom:calc(24px + env(safe-area-inset-bottom))"><p style="margin-bottom:14px">${bank ? `Are the frames on the <b>date</b> and the <b>amount in figures</b>? If not, drag them there. CORDO remembers this for ${esc(bank)}.` : 'The bank line at the bottom could not be read, so frame the <b>date</b> and <b>amount</b> yourself, or scan again closer and flatter.'}</p><div class="row"><button class="btn soft" data-a="scan">Scan again</button><button class="btn" data-a="boxok">Read it</button></div></div>`;
+}
+let grip = null;
+scanBox.addEventListener('pointerdown', e => { const b = e.target.closest('.bx'); if (!b) return; e.preventDefault(); const p = b.parentNode.getBoundingClientRect(), r = b.getBoundingClientRect(); grip = { b, p, size: e.target.tagName === 'I', x: e.clientX, y: e.clientY, l: r.left - p.left, t: r.top - p.top, w: r.width, h: r.height }; b.setPointerCapture(e.pointerId); });
+scanBox.addEventListener('pointermove', e => { if (!grip) return; const g = grip, dx = e.clientX - g.x, dy = e.clientY - g.y, cl = (v, a, b) => Math.max(a, Math.min(b, v)), st = g.b.style; if (g.size) { st.width = cl(g.w + dx, 34, g.p.width - g.l) / g.p.width * 100 + '%'; st.height = cl(g.h + dy, 16, g.p.height - g.t) / g.p.height * 100 + '%'; } else { st.left = cl(g.l + dx, 0, g.p.width - g.w) / g.p.width * 100 + '%'; st.top = cl(g.t + dy, 0, g.p.height - g.h) / g.p.height * 100 + '%'; } });
+for (const ev of ['pointerup', 'pointercancel']) scanBox.addEventListener(ev, () => { grip = null; });
+async function boxesDone() {
+  const scan = S.scan, R = await reader(), M = scan.res.micr, B = await getBrain(), hd = B.head?.v === R.VERSION ? B.head : null, box = {};
+  for (const el of scanBox.querySelectorAll('.bx')) { const f = k => parseFloat(el.style[k]) / 100; box[el.dataset.k] = { x: scan.vx + f('left') * (scan.w - scan.vx), y: f('top') * scan.h, w: f('width') * (scan.w - scan.vx), h: f('height') * scan.h, ang: M?.ang || 0 }; }
+  scan.res.box = box; scan.taught = !!M?.bank; for (const k of ['date', 'amount']) { scan.res[k] = R.readBox(scan.res.I, box[k], k, hd, today()); box[k] = scan.res[k].box; }
+  if (scan.taught) { const layout = { date: R.toLocal(M, box.date), amount: R.toLocal(M, box.amount) }; B.layouts[M.bank] = layout; store.set('cq_brain', B); api('brain', 'POST', { bank: M.bank, layout }).catch(() => {}); }
+  endScan(); await formFrom(scan, S.keepForm);
+}
+async function formFrom(scan, keep) {
+  const { res } = scan, M = res.micr, B = await getBrain(), v = { number: M?.number || '', bank: L.BANKS[M?.bank] || '', branch: M?.branch || '', amount: res.amount.value, due: res.date.value || '' }, d = {}; let dir = 'in';
+  if (M?.account && M.p >= .8) { scan.key = await drawerKey(M.bank, M.account); const mine = S.d.accounts.find(a => a.last4 && M.account.endsWith(a.last4) && L.sameBank(a.bank, v.bank)); if (mine) { dir = 'out'; v.accountId = mine.id; } else if (B.drawers[scan.key]) v.party = B.drawers[scan.key]; }
+  if (!v.number) d.number = 'Not read. Type or say it.'; else if (M.p < SURE || v.number.length !== 6) d.number = 'Not fully sure. Please check.';
+  if (!v.amount) d.amount = 'Not read. Type or say it.'; else if (res.amount.p < SURE) d.amount = 'Not sure about the handwriting. Please check.';
+  if (!v.due) d.due = 'Not read. Type or say it.'; else if (res.date.p < SURE) d.due = 'Not sure about the handwriting. Please check.'; else if (v.due < today()) d.due = `This date has passed (${L.whenText(v.due, today())})`;
+  scan.read = { number: v.number, amount: v.amount, due: v.due }; if (keep) for (const k of ['party', 'payee', 'note', 'received', 'accountId']) if (keep.values?.[k]) v[k] = keep.values[k];
+  chequeForm({ dir: keep?.dir || dir, values: v, doubts: d, photo: scan.photo, scanned: true, scan, by: 'cordo' });
+}
+async function askAI(btn) { // only when the owner taps it, for this one cheque
+  const o = S.form, scan = o?.scan; if (!scan) return;
+  await busy(btn, async () => { const r = await api('scan', 'POST', await b64(scan.ai), 'text/plain'); if (S.form !== o) return; if (scan.res.micr?.number && r.fields.number && r.fields.number !== scan.res.micr.number) r.doubts.number ||= `CORDO read ${scan.res.micr.number}. Please check.`; chequeForm({ ...o, dir: r.dir === 'out' ? 'out' : o.dir, values: { ...r.fields, party: o.values.party, accountId: r.fields.accountId || o.values.accountId }, doubts: r.doubts, checks: r.checks, by: 'ai' }); });
+}
+async function learn(o, saved) { // every checked cheque teaches the reader
+  const R = await reader(), { res, key, read } = o.scan, samples = [R.sampleFrom(res.amount.strip, 'amount', saved.amount), R.sampleFrom(res.date.strip, 'date', saved.due)].filter(Boolean);
+  await api('brain', 'POST', { samples, drawer: o.dir === 'in' && key ? { k: key, party: saved.party } : undefined, bank: res.micr?.bank, layout: res.moved && read.amount === saved.amount && read.due === saved.due ? { date: R.toLocal(res.micr, res.box.date), amount: R.toLocal(res.micr, res.box.amount) } : undefined, mark: { number: read.number === saved.number, amount: read.amount === saved.amount, due: read.due === saved.due } });
+  const B = await getBrain(true); if (B.samples >= 8 && B.samples - (B.taught?.n || 0) >= Math.max(4, B.samples * .08) && !S.teaching) { S.teaching = true; try { const { samples: all } = await api('brain/samples'), t = await R.teach(all); if (t) await api('brain/head', 'PUT', { head: t.better ? t.head : null, n: B.samples, before: t.before, after: t.after }); await getBrain(true); } finally { S.teaching = false; } }
+}
+function readerCard() {
+  const B = brain; if (!B) { getBrain().then(() => S.tab === 'set' && !sheet.open && render()).catch(() => {}); return ''; }
+  const m = B.marks, pct = i => Math.round(m.reduce((t, x) => t + x[i], 0) / m.length * 100), banks = Object.keys(B.layouts);
+  return `<div class="card"><h2>Cheque reader</h2><p class="sm mut" style="margin-top:4px">It reads on the phone and learns each time you save a scan.</p>${m.length ? `<dl class="dl" style="margin:14px 0 0"><dt>Number read right</dt><dd class="n">${pct(0)}%</dd><dt>Amount read right</dt><dd class="n">${pct(1)}%</dd><dt>Date read right</dt><dd class="n">${pct(2)}%</dd></dl><p class="sm mut" style="margin-top:8px">Your last ${m.length} scan${m.length > 1 ? 's' : ''}, before your corrections.</p>` : '<p style="margin-top:12px">No scans yet.</p>'}
+  <p class="sm mut" style="margin-top:8px">Banks it knows: ${banks.length ? banks.map(b => esc(L.BANKS[b])).join(', ') : 'none yet'}. Handwriting examples: ${B.samples}.${B.taught ? ` Test on writing it had not seen: ${B.taught.before} right before learning, ${B.taught.after} after${B.taught.on ? '' : ', so the original stays in use'}.` : ''}</p></div>`;
+}
+
+// ---------- voice ----------
+let ear = null, vr = 0; const canHear = () => window.SpeechRecognition || window.webkitSpeechRecognition;
+const speak = t => { if (store.get('cq_quiet') || !('speechSynthesis' in window)) return Promise.resolve(); return new Promise(r => { try { speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(t.replace(/Rs /g, '').replace(/(\d[\d,]*(?:\.\d+)?)(?= |\.|,|$)/g, '$1')); u.lang = 'en-GB'; u.rate = 1.05; u.onend = u.onerror = r; speechSynthesis.speak(u); setTimeout(r, 9000); } catch { r(); } }); };
+function closeVoice() { vr++; try { ear?.abort(); } catch {} ear = null; S.ask = null; $('#voice')?.remove(); try { speechSynthesis.cancel(); } catch {} }
+const SAY = ['What is due this week?', 'Mark cheque 4521 as cleared', 'Give cheque 4521 to Leather House', 'Add a cheque from City Shoe Shop, 1 lakh 25 thousand, due 5 January', 'How much do I have to pay this week?', 'Scan a cheque', 'Add an alert at 9 am'];
+function voiceBox(msg, extra = '') {
+  let v = $('#voice'); if (!v) { v = document.createElement('section'); v.id = 'voice'; v.setAttribute('aria-label', 'Voice'); (sheet.open && !closing ? sheet : document.body).append(v); move(v, [{ transform: 'translateY(30px)', opacity: 0 }, { transform: 'none', opacity: 1 }], 260); }
+  const typed = v.querySelector('input')?.value || '';
+  v.innerHTML = `<div class="vh"><button class="ear ${ear ? 'on' : ''}" data-a="listen" aria-label="${ear ? 'Stop listening' : 'Listen'}">${ic('mic')}</button><p class="x" role="status">${msg}</p><button class="cls" data-a="hush" aria-label="Close voice">${ic('x')}</button></div>${extra}<form data-f="say"><input name="say" class="inp" placeholder="Or type it here" aria-label="Type a command" autocomplete="off" enterkeyhint="go" value="${esc(typed)}"></form>`; return v;
+}
+const typeHint = () => (isIOS ? 'Tap the box, then the <b>microphone on your keyboard</b>, and speak.' : 'Type your command in the box.');
+function listen() { // must run inside the tap
+  const SR = canHear(); try { speechSynthesis.cancel(); } catch {}
+  if (ear) { ear.stop(); return; } buzz(8);
+  if (!SR || (store.get('cq_deaf') || 0) > 1) { store.set('cq_deaf', 0); voiceBox(typeHint(), examples()); $('#voice input').focus(); return; }
+  const run = ++vr, r = ear = new SR(); let heard = '', done = false, wd; r.lang = 'en-IN'; r.interimResults = true; r.maxAlternatives = 4; r.continuous = false;
+  const end = f => { if (done || run !== vr) return; done = true; clearTimeout(wd); ear = null; f(); }, deaf = () => { store.set('cq_deaf', (store.get('cq_deaf') || 0) + 1); try { r.abort(); } catch {} voiceBox(`The microphone did not answer. ${typeHint()}`); $('#voice input').focus(); };
+  r.onresult = e => { if (done || run !== vr) return; clearTimeout(wd); store.set('cq_deaf', 0); const q = e.results[e.results.length - 1]; heard = [...e.results].map(x => x[0].transcript).join(' '); if (q.isFinal) { const alts = e.results.length === 1 ? [...q].map(a => a.transcript) : [heard]; end(() => obey(alts)); try { r.stop(); } catch {} } else { const p = $('#voice .x'); if (p) p.textContent = heard; wd = setTimeout(() => end(() => { try { r.stop(); } catch {} obey([heard]); }), 2600); } };
+  r.onerror = e => end(() => (e.error === 'not-allowed' || e.error === 'service-not-allowed' ? voiceBox(`The microphone is blocked for this app. ${typeHint()}`) : e.error === 'no-speech' ? voiceBox('I did not hear anything. Tap the microphone and try again.') : e.error === 'aborted' ? voiceBox('Tap the microphone to speak.') : deaf()));
+  r.onend = () => end(() => (heard ? obey([heard]) : voiceBox('I did not hear anything. Tap the microphone and try again.')));
+  voiceBox('Listening', S.ask ? askButtons() : examples()); wd = setTimeout(() => end(deaf), 9000); try { r.start(); } catch { end(deaf); }
+}
+const examples = () => (S.form ? '<p class="sm mut ex">Say: “amount 45 thousand”, “date 5 January”, “number 4521”, “from City Shoe Shop”, “save”.</p>' : `<div class="scroll ex">${SAY.map(t => `<button class="chip" data-a="saythis" data-v="${esc(t)}">${esc(t)}</button>`).join('')}</div>`);
+const askButtons = () => '<div class="row" style="margin:12px 0 0"><button class="btn plain" data-a="vno">No</button><button class="btn" data-a="vyes">Yes</button></div>';
+const vctx = () => ({ today: today(), cheques: S.d.cheques, accounts: S.d.accounts, names: [...new Set(S.d.cheques.flatMap(c => [c.party, c.givenTo]).filter(Boolean))], form: !!S.form, asking: !!S.ask, current: sheet.open ? S.current : null });
+async function obey(alts) {
+  const cx = vctx(); let text = alts[0], r = null; for (const a of alts) { const q = understand(a, cx); if (!r || (r.do === 'none' && q.do !== 'none') || (r.list && !r.list.length && q.list?.length)) { r = q; text = a; } if (r.do !== 'none' && !(r.list && !r.list.length)) break; }
+  const i = $('#voice input'); if (i) i.value = '';
+  try { await act(r, text); } catch (e) { if (e.status === 401) return start(); answer(esc(e.message)); }
+}
+const answer = (html, extra = '', say) => { voiceBox(html, extra); return speak(say || html.replace(/<[^>]+>/g, ' ').replace(/&#39;/g, "'").replace(/&amp;/g, 'and')); };
+const one = c => `${c.number}, ${c.party}, ${money(c.amount)}`;
+const ask = (q, yes) => { S.ask = yes; answer(esc(q), askButtons()).then(() => { if (S.ask === yes && isAndroid && canHear() && !ear && $('#voice')) listen(); }); };
+const pickOne = (list, title) => { closeVoice(); openSheet(esc(title), listOf(list.slice(0, 30))); };
+async function act(r, heard) {
+  const h = `<span class="sm mut">You said: ${esc(heard)}</span><br>`, st = S.d.settings, single = (what, f) => (r.list.length === 1 ? f(r.list[0]) : r.list.length ? (speak(`${r.list.length} cheques match. Tap the right one.`), pickOne(r.list, `Which cheque? ${r.list.length} match`)) : answer(h + (r.number ? `I can't find cheque ${esc(r.number)}.` : `Which cheque? Say its number, for example “${what} cheque 4521”.`)));
+  if (r.do !== 'yes' && r.do !== 'no') S.ask = null;
+  switch (r.do) {
+    case 'yes': { const f = S.ask; S.ask = null; return f ? f() : null; }
+    case 'no': S.ask = null; return answer('OK, nothing was changed.');
+    case 'help': return answer('You can say things like these.', `<ul class="ev ex">${[...SAY, 'Turn off alerts for cheque 4521', 'Show returned cheques', 'Which cheques are late?', 'Undo'].map(t => `<li>${esc(t)}</li>`).join('')}</ul>`, 'Here are some things you can say.');
+    case 'undo': if (!S.undo) return answer('There is nothing to undo.'); { const u = S.undo; S.undo = null; $('#toast').classList.remove('on'); await u(); return answer('Undone.'); }
+    case 'close': closeVoice(); return sheet.open ? closeSheet() : S.tab !== 'home' && goTab('home');
+    case 'tab': closeVoice(); if (sheet.open) closeSheet(); return S.tab !== r.tab && goTab(r.tab);
+    case 'scan': closeVoice(); if (sheet.open) closeSheet(); return openScan();
+    case 'list': closeVoice(); if (sheet.open) closeSheet(); S.tab = 'list'; S.q = r.q || ''; if (r.view) S.view = r.view; return render();
+    case 'open': return single('open', c => { closeVoice(); openCheque(c.id); });
+    case 'edit': return single('edit', c => { closeVoice(); chequeForm({ id: c.id, dir: c.dir, values: c }); });
+    case 'delete': return single('delete', c => ask(`Delete cheque ${one(c)}?`, async () => { await removeCheque(c.id); answer('Deleted. Say undo to bring it back.'); }));
+    case 'status': return single(r.status === 'given' ? 'give' : 'mark', c => {
+      if (r.status === 'given' && !r.to) { closeVoice(); return giveForm(c); } if (c.status === r.status) return answer(`Cheque ${esc(c.number)} is already ${L.STATUS[c.status].label.toLowerCase()}.`); if (!L.NEXT[c.dir][c.status].includes(r.status)) return answer(`Cheque ${esc(c.number)} is ${L.STATUS[c.status].label.toLowerCase()}, so it can't be changed to ${L.STATUS[r.status].label.toLowerCase()}.`);
+      return ask(r.status === 'given' ? `Give cheque ${one(c)}, to ${r.to}, ${r.why === 'supplier' ? 'supplier payment' : r.why}?${c.acPayee ? ' It is crossed account payee only, so they may not be able to bank it.' : ''}` : `Mark cheque ${one(c)}, as ${L.STATUS[r.status].label.toLowerCase()}?`, async () => { voiceBox('Saving'); await setStatus(c, r.status, r.status === 'given' ? { givenTo: r.to, givenFor: r.why } : {}); answer('Done.'); }); });
+    case 'mute': return single('turn off alerts for', c => ask(`Turn alerts ${r.on ? 'on' : 'off'} for cheque ${one(c)}?`, async () => { await api('cheques/' + c.id, 'PUT', { ...c, muted: !r.on }); await load(); answer('Done.'); }));
+    case 'account': closeVoice(); return acctForm();
+    case 'add': { const n = Object.keys(r.fields).length; chequeForm({ dir: r.dir, values: { ...r.fields }, spoken: true }); const miss = missing(); return answer(n ? miss : `Tell me about the cheque. ${miss}`); }
+    case 'fill': fillForm(r.fields); return answer(missing());
+    case 'dir': sheet.querySelector(`[data-seg=dir] [data-v=${r.dir}]`)?.click(); return answer(missing());
+    case 'save': { const m = missing(true); if (m) return answer(m); const f = sheet.querySelector('form[data-f=cheque]'); voiceBox('Saving'); await saveCheque(f, r.next ? 'next' : 'save'); if (S.form) return answer(esc($('#err')?.textContent || 'Please check the form.')); if (r.next) return closeVoice(); return answer('Saved.'); }
+    case 'time': { const k = r.due ? 'dueTimes' : 'times', has = st.times.includes(r.time) || st.dueTimes.includes(r.time); if (!r.on) { if (!has) return answer(`There is no alert at ${L.fmtTime(r.time)}.`); if (st.times.length + st.dueTimes.length < 2) return answer('Keep at least one alert time. Add another one first.'); await saveSettings({ times: st.times.filter(x => x !== r.time), dueTimes: st.dueTimes.filter(x => x !== r.time) }); return answer(`Alert at ${L.fmtTime(r.time)} removed.`); } await saveSettings({ [k]: [...st[k], r.time] }); return answer(`Alert added at ${L.fmtTime(r.time)}${r.due ? ', on the due day only' : ''}.`); }
+    case 'day': if (r.n > 30) return answer('Choose 30 days or less.'); await saveSettings({ days: r.on ? [...st.days, r.n] : st.days.filter(d => d !== r.n) }); return answer(`${r.on ? 'You will get' : 'You will not get'} an alert ${r.n ? `${r.n} day${r.n > 1 ? 's' : ''} before` : 'on the due day'}.`);
+    case 'hide': await saveSettings({ hideAmounts: r.on }); return answer(r.on ? 'Amounts are hidden on the lock screen.' : 'Amounts show on the lock screen.');
+    case 'test': if (!S.sub) return answer('Turn on alerts for this phone first.'); if (!DEMO) await api('push/test', 'POST', { endpoint: S.sub.endpoint }); return answer('Test alert sent.');
+    case 'alertson': case 'alertsoff': goTab('set'); return answer(r.do === 'alertson' ? 'Tap Turn on alerts. The phone needs your tap for this.' : 'Tap Turn off if you are sure.');
+    case 'csv': closeVoice(); return csv();
+    case 'refresh': await load(); return answer('Up to date.');
+    case 'say': return tellMe(r);
+    default: return answer(`${h}I did not understand that. Try one of these.`, examples(), 'Sorry, I did not understand.');
+  }
+}
+function tellMe(r) {
+  const t = today(), open = S.d.cheques.filter(L.isOpen), show = a => (a.length ? `<div class="list vl">${a.slice(0, 5).map(row).join('')}</div>${a.length > 5 ? `<p class="sm mut" style="margin-top:8px">And ${a.length - 5} more.</p>` : ''}` : ''), cnt = n => `${n} cheque${n === 1 ? '' : 's'}`;
+  if (r.what === 'late') { const a = open.filter(late); return answer(a.length ? `${cnt(a.length)} past the date and not marked, ${money(sum(a))}.` : 'No cheques are late.', show(a)); }
+  if (r.what === 'next') { const c = open.filter(c => !late(c))[0]; return answer(c ? `Next is ${money(c.amount)} ${c.dir === 'out' ? 'to' : 'from'} ${esc(c.party)}, due ${L.whenText(c.due, t)}, ${L.fmtDate(c.due)}.` : 'No cheques are waiting.', c ? show([c]) : ''); }
+  if (r.what === 'balance') { const a = S.d.accounts.filter(a => a.balance != null); if (!a.length) return answer('Type your account balance in My bank accounts first, then I can check it.'); return answer(a.map(x => { const need = sum(open.filter(c => c.accountId === x.id && c.due <= L.addDays(t, 14))); return `${esc(x.name)}: you have ${money(x.balance)} and need ${money(need)} in the next 2 weeks. ${x.balance >= need ? 'That is enough.' : `Short by ${money(need - x.balance)}.`}`; }).join(' ')); }
+  const a = open.filter(c => c.due >= r.range[0] && c.due <= r.range[1] && (!r.dir || c.dir === r.dir) && (!(r.dir === 'in') || c.status !== 'given') && (!r.who || c.party === r.who || c.givenTo === r.who)), i = a.filter(c => c.dir === 'in' && c.status !== 'given'), o = a.filter(c => c.dir === 'out'), g = a.filter(c => c.status === 'given'), w = r.range[2] || `${L.whenText(r.range[0], t)}`, who = r.who ? ` for ${esc(r.who)}` : '';
+  if (!a.length) return answer(`Nothing is due ${w}${who}.`); const p = []; if (i.length) p.push(`${money(sum(i))} coming in from ${cnt(i.length)}`); if (o.length) p.push(`${money(sum(o))} to pay on ${cnt(o.length)}`); if (g.length) p.push(`${cnt(g.length)} you gave on, ${money(sum(g))}`);
+  const x = `${p.join(', and ')}, ${r.range[2] ? w : 'due ' + w}${who}.`; return answer(x[0].toUpperCase() + x.slice(1), show(a));
+}
+function missing(strict) {
+  const f = sheet.querySelector('form[data-f=cheque]'); if (!f) return ''; const g = n => f.elements[n]?.value?.trim(), m = []; if (!L.parseMoney(g('amount'))) m.push('the amount'); if (!g('due')) m.push('the date'); if (!g('number')) m.push('the cheque number'); if (!g('party')) m.push(S.form.dir === 'out' ? 'who it is to' : 'who gave it'); if (S.form.dir === 'out' && f.elements.accountId && !g('accountId')) m.push('which account');
+  return m.length ? `I still need ${m.join(', ').replace(/, ([^,]*)$/, ' and $1')}.` : strict ? '' : `Cheque ${esc(g('number'))}, Rs ${esc(g('amount'))}, ${L.fmtDate(g('due'), true)}, ${S.form.dir === 'out' ? 'to' : 'from'} ${esc(g('party'))}. Say save if that is right.`;
+}
+function fillForm(v) {
+  const f = sheet.querySelector('form[data-f=cheque]'); if (!f) return; const set = (n, x) => { const el = f.elements[n]; if (!el || x === undefined) return; el.value = x; el.dispatchEvent(new Event('input', { bubbles: true })); move(el, [{ background: '#d9f3e6' }, { background: '#fff' }], 900); };
+  if (v.amount) set('amount', money(v.amount, false).slice(3)); set('due', v.due); set('number', v.number); set('party', v.party); set('bank', v.bank); set('branch', v.branch); set('accountId', v.accountId); set('note', v.note);
+}
+
+// ---------- small forms ----------
+function acctForm(id) {
+  const a = S.d.accounts.find(x => x.id === id) || {}, used = S.d.cheques.some(c => c.accountId === id);
+  openSheet(id ? 'Edit account' : 'Add my account', `<form data-f="acct" data-id="${id || ''}"><label class="f"><span>Name you use for it</span><input name="name" maxlength="40" required placeholder="NDB private" value="${esc(a.name)}" autocomplete="off"></label>
+  <label class="f"><span>Bank</span><input name="bank" list="banks" maxlength="60" required value="${esc(a.bank)}" autocomplete="off"></label>${bankList()}
+  <label class="f"><span>Last 4 digits of the account number</span><input name="last4" class="n" inputmode="numeric" maxlength="4" value="${esc(a.last4)}" autocomplete="off"></label><p class="sm mut" style="margin:6px 2px 0">The scanner uses these to recognise your own cheques.</p>
+  <label class="f"><span>Balance today, if you want low-balance warnings (Rs)</span><input name="balance" class="n" inputmode="decimal" value="${a.balance != null ? money(a.balance, false).replace('Rs ', '') : ''}" autocomplete="off"></label><p class="sm mut" style="margin:6px 2px 0">${a.balanceAt ? `Typed on ${new Date(a.balanceAt).toLocaleDateString('en-GB', { timeZone: L.TZ })}. ` : ''}It goes down when you mark your cheque as cleared. It does not read your bank, so type it again after deposits.</p>
+  <p class="err" id="err" role="alert"></p><button class="btn" style="margin-top:12px">Save</button>${id && !used ? `<button type="button" class="btn plain" style="margin-top:10px" data-a="delacct" data-id="${id}">Delete account</button>` : ''}</form>`);
+}
+const askOne = (title, f, k, type, label, val) => openSheet(title, `<form data-f="${f}" data-k="${k}"><label class="f"><span>${label}</span><input name="v" type="${type}" value="${val}" required></label><button class="btn" style="margin-top:20px">Add</button></form>`);
+function csv() {
+  if (DEMO) return toast('Preview only. The real app downloads the file here.');
+  const q = v => { let s = String(v ?? ''); if (/^[=+\-@\t]/.test(s)) s = "'" + s; return `"${s.replace(/"/g, '""')}"`; };
+  const rows = [['Type', 'Status', 'Cheque number', 'Amount', 'Cheque date', 'Name', 'Bank', 'Branch', 'My account', 'Given to', 'Given for', 'Given on', 'Received / written on', 'Finished on', 'Note'], ...S.d.cheques.map(c => [c.dir === 'out' ? 'My cheque' : 'Received', L.STATUS[c.status].label, c.number, (c.amount / 100).toFixed(2), c.due, c.party, c.bank, c.branch, c.accountName, c.givenTo, c.givenFor, c.givenOn, c.received, c.closedOn, c.note])];
+  const file = new File(['\ufeff' + rows.map(r => r.map(q).join(',')).join('\r\n')], `cheques-${today()}.csv`, { type: 'text/csv' });
+  if (isIOS && navigator.canShare?.({ files: [file] })) return navigator.share({ files: [file] }).catch(() => {});
+  const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+
+// ---------- events ----------
+async function removeCheque(id) { const c = byId(id); await api('cheques/' + id, 'DELETE'); closeSheet(); await load(); toast(`Cheque ${c.number} deleted`, () => busy(null, async () => { await api(`cheques/${id}/restore`, 'POST', {}); await load(); })); }
+function goTab(t) {
+  buzz(5); if (t === S.tab) return scrollTo({ top: 0, behavior: calm.matches ? 'auto' : 'smooth' });
+  if (isAndroid && !DEMO) { if (S.tab === 'home') history.pushState({ tab: 1 }, ''); } // so the back button returns to Home first
+  scrolls[S.tab] = scrollY; scrolls[t] = 0; S.tab = t; S.q = ''; render();
+}
+addEventListener('popstate', () => { if (S.d && S.tab !== 'home') { S.tab = 'home'; S.q = ''; render(); } });
+addEventListener('beforeinstallprompt', e => { e.preventDefault(); S.bip = e; if (S.d && S.tab === 'home') render(); });
+addEventListener('appinstalled', () => { S.bip = null; if (S.d) render(); });
+const byId = id => S.d.cheques.find(c => c.id === id);
+const A = {
+  retry: () => (S.d ? load() : start()), skip: () => { S.skip = true; start(); }, forgot: () => gate(S.hello, true),
+  tab: e => goTab(e.dataset.t), view: e => { S.view = e.dataset.v; S.q = ''; render(); }, day: e => { S.day = e.dataset.d; render(); },
+  mon: e => { buzz(5); const d = new Date(Date.UTC(+S.month.slice(0, 4), +S.month.slice(5) - 1 + +e.dataset.n, 1)).toISOString().slice(0, 10); S.month = d.slice(0, 7); S.day = S.month === today().slice(0, 7) ? today() : d; render(); move($('.cal'), [{ transform: `translateX(${e.dataset.n * 40}px)`, opacity: 0 }, { transform: 'none', opacity: 1 }], 280); },
+  open: e => openCheque(e.dataset.id), close: () => closeSheet(), scan: openScan, endscan: endScan, shoot, snap: () => $('#snap').click(), pickf: () => $('#pickf').click(),
+  torch: async e => { const on = e.getAttribute('aria-pressed') !== 'true'; try { await cam.getVideoTracks()[0].applyConstraints({ advanced: [{ torch: on }] }); e.setAttribute('aria-pressed', on); } catch { e.hidden = true; } },
+  install: async () => { const p = S.bip; S.bip = null; if (p) { p.prompt(); await p.userChoice; } render(); },
+  type: () => chequeForm({ dir: 'in' }), typescan: () => { const photo = S.pending; S.pending = null; endScan(); chequeForm({ dir: 'in', photo }); },
+  on: e => busy(e, alertsOn), off: e => busy(e, alertsOff), test: e => busy(e, async () => { if (!DEMO) await api('push/test', 'POST', { endpoint: S.sub.endpoint }); toast(DEMO ? 'Preview only. The real app sends an alert here.' : 'Test alert sent. It should arrive in a few seconds.'); }),
+  status: e => busy(e, () => setStatus(byId(e.dataset.id), e.dataset.s)), give: e => giveForm(byId(e.dataset.id)),
+  edit: e => { const c = byId(e.dataset.id); chequeForm({ id: c.id, dir: c.dir, values: c }); },
+  del: e => busy(e, () => removeCheque(e.dataset.id)),
+  voice: () => { voiceBox('Tap the microphone and speak.'); listen(); }, listen: () => listen(), hush: () => closeVoice(), saythis: e => obey([e.dataset.v]), vyes: () => obey(['yes']), vno: () => obey(['no']),
+  boxes: () => { const o = S.form; closeSheet(); showBoxes(o.scan, o); }, boxok: e => busy(e, boxesDone), askai: e => askAI(e),
+  dup: e => busy(e, () => saveCheque(sheet.querySelector('form'), e.dataset.go, true)),
+  fill: e => { const i = sheet.querySelector(`[name=${e.dataset.n}]`); i.value = e.dataset.v; i.closest('.f')?.classList.remove('doubt'); },
+  dayn: e => { const n = +e.dataset.n, d = S.d.settings.days; saveSettings({ days: d.includes(n) ? d.filter(x => x !== n) : [...d, n] }); },
+  deltime: e => { const k = e.dataset.k, s = S.d.settings; if (s.times.length + s.dueTimes.length < 2) return toast('Keep at least one alert time. Add another one first.'); saveSettings({ [k]: s[k].filter(t => t !== e.dataset.v) }); },
+  addtime: e => askOne('Add an alert time', 'time', e.dataset.k, 'time', 'Time', e.dataset.k === 'dueTimes' ? '09:00' : '08:00'), addhol: () => askOne('Add a bank holiday', 'hol', '', 'date', 'Date', today()), delhol: e => saveSettings({ holidays: S.d.settings.holidays.filter(d => d !== e.dataset.v) }),
+  acct: e => acctForm(e.dataset.id), delacct: e => busy(e, async () => { await api('accounts/' + e.dataset.id, 'DELETE'); closeSheet(); await load(); toast('Account deleted'); }), csv,
+  signout: e => busy(e, async () => { if (S.sub) await alertsOff(); await api('logout', 'POST', {}); store.set('cq_last', null); store.set('cq_brain', null); brain = null; closeVoice(); start(); }),
+  sw: e => {
+    buzz(6);
+    const k = e.dataset.k, on = e.getAttribute('aria-checked') !== 'true';
+    if (k === 'quiet') { store.set('cq_quiet', on ? null : 1); return render(); }
+    if (k.startsWith('form:')) { S.form.acPayee = on; return e.setAttribute('aria-checked', on); }
+    if (k.startsWith('mute:')) { const c = byId(k.slice(5)); e.setAttribute('aria-checked', on); return busy(null, async () => { try { await api('cheques/' + c.id, 'PUT', { ...c, muted: !on }); } catch (x) { e.setAttribute('aria-checked', !on); throw x; } await load(); toast(on ? 'Alerts on for this cheque' : 'Alerts off for this cheque'); }); }
+    saveSettings({ [k]: k === 'style' ? (on ? 'summary' : 'each') : on });
+  },
+};
+document.addEventListener('click', e => {
+  const s = e.target.closest('[data-seg] button');
+  if (s) {
+    s.parentNode.querySelectorAll('button').forEach(b => b.classList.toggle('on', b === s));
+    if (s.parentNode.dataset.seg === 'dir') { const f = sheet.querySelector('form'), v = { ...S.form.values, bank: f.bank?.value ?? S.form.values?.bank, branch: f.branch?.value ?? S.form.values?.branch }; S.form.dir = s.dataset.v; S.form.values = v; $('#side').innerHTML = sideFields(s.dataset.v, v, S.form.doubts); dueHint(); }
+    return;
+  }
+  const b = e.target.closest('[data-a]'); if (b && !b.disabled) A[b.dataset.a](b);
+});
+document.addEventListener('input', e => {
+  if (e.target.id === 'q') { S.q = e.target.value; $('#res').innerHTML = results(); document.querySelectorAll('[data-a=view]').forEach(b => b.classList.toggle('on', !S.q && b.dataset.v === S.view)); }
+  if (e.target.name === 'due') dueHint();
+  const f = e.target.closest('.f.doubt'); if (f) { f.classList.remove('doubt'); f.querySelector('em')?.remove(); }
+});
+document.addEventListener('change', e => {
+  if ((e.target.id === 'snap' || e.target.id === 'pickf') && e.target.files[0]) readFile(e.target.files[0]);
+  if (e.target.name === 'amount' || e.target.name === 'balance') { const c = L.parseMoney(e.target.value); if (c) e.target.value = money(c, false).slice(3); }
+});
+document.addEventListener('submit', e => {
+  e.preventDefault(); const f = e.target, k = f.dataset.f, btn = e.submitter || f.querySelector('.btn'), g = n => f.elements[n].value;
+  if (k === 'setup' || k === 'login') return busy(btn, async () => {
+    try {
+      if (k === 'setup') { const salt = hex(crypto.getRandomValues(new Uint8Array(16))); await api('setup', 'POST', { code: g('code'), salt, key: await derive(g('pw'), salt) }); }
+      else await api('login', 'POST', { key: await derive(g('pw'), S.hello.salt) });
+      await load(); await afterOpen();
+    } catch (x) { const el = $('#err'); if (el) el.textContent = x.message; }
+  });
+  if (k === 'cheque') return busy(btn, () => saveCheque(f, btn.value));
+  if (k === 'say') { const v = g('say').trim(); if (v) { f.elements.say.blur(); obey([v]); } return; }
+  if (k === 'give') return busy(btn, () => setStatus(byId(f.dataset.id), 'given', { givenTo: g('givenTo').trim(), givenFor: f.querySelector('[data-seg] .on').dataset.v, on: g('on') }));
+  if (k === 'time') { const n = f.dataset.k; closeSheet(); return saveSettings({ [n]: [...S.d.settings[n], g('v').slice(0, 5)] }); }
+  if (k === 'hol') { closeSheet(); return saveSettings({ holidays: [...S.d.settings.holidays, g('v')] }); }
+  if (k === 'acct') return busy(btn, async () => {
+    const t = g('balance').trim(), neg = t.startsWith('-'), z = /^0+(\.0+)?$/.test(t), p = z ? 0 : L.parseMoney(t.replace(/^-/, ''));
+    if (t && p === null) { $('#err').textContent = 'Type the balance as a number, for example 250,000.'; return; }
+    try { await api('accounts', 'POST', { id: f.dataset.id || undefined, name: g('name'), bank: g('bank'), last4: g('last4'), balance: t ? (neg ? -p : p) : null }); } catch (x) { if (x.status === 401) throw x; $('#err').textContent = x.message; return; }
+    closeSheet(); await load(); toast('Account saved');
+  });
+});
+// come back to the app: refresh, and follow a tapped alert
+let seen = Date.now();
+document.addEventListener('visibilitychange', () => { if (!document.hidden && S.d && !scanBox.open && !S.form && Date.now() - seen > 15000) { seen = Date.now(); load(); } });
+if (!DEMO && 'serviceWorker' in navigator) {
+  navigator.serviceWorker.register('/sw.js').catch(() => {});
+  navigator.serviceWorker.addEventListener('message', async e => { if (e.data?.fresh && !S.form && !sheet.open && !scanBox.open && scrollY < 40 && performance.now() < 8000) return location.reload(); if (!e.data?.open || !S.d) return; await load(); const id = new URL(e.data.open, location.href).searchParams.get('c'); if (S.form) return; endScan(); if (id) openCheque(id); else { closeSheet(); S.tab = 'home'; render(); } });
+}
+// ---------- fingers: drag a sheet down, swipe a cheque, pull to refresh, swipe the month ----------
+let T0 = null, swiped = 0;
+addEventListener('touchstart', e => {
+  if (e.touches.length > 1) { T0 = null; return; }
+  const t = e.touches[0], el = e.target; T0 = { x: t.clientX, y: t.clientY, at: e.timeStamp, dx: 0, dy: 0, kind: '' };
+  if (el.closest('#voice')) { T0 = null; return; }
+  if (el.closest('#sheet')) { T0.el = sheet; T0.can = !el.closest('input,select,textarea') && (sheet.scrollTop <= 0 || !!el.closest('.sh')) ? 'sheet' : ''; }
+  else if (el.closest('dialog,#voice')) T0 = null;
+  else if ($('#page')) { T0.row = el.closest('[data-swipe]'); T0.cal = el.closest('.cal'); T0.top = scrollY <= 0; }
+}, { passive: true });
+addEventListener('touchmove', e => {
+  if (!T0) return; const t = e.touches[0], q = T0; q.px = q.lx ?? q.x; q.py = q.ly ?? q.y; q.pt = q.lt ?? q.at; q.lx = t.clientX; q.ly = t.clientY; q.lt = e.timeStamp; q.dx = t.clientX - q.x; q.dy = t.clientY - q.y;
+  if (!q.kind) {
+    if (Math.hypot(q.dx, q.dy) < 8) return; const side = Math.abs(q.dx) > Math.abs(q.dy) * 1.2;
+    q.kind = q.can === 'sheet' && !side && q.dy > 0 ? 'sheet' : q.row && side && q.dx < 0 ? 'row' : q.cal && side ? 'cal' : q.top && !side && q.dy > 0 && !q.el ? 'pull' : 'none';
+    if (q.kind === 'none') { T0 = null; return; } if (q.kind === 'row') { q.w = q.row.offsetWidth; q.it = q.row.querySelector('.it'); q.row.classList.add('sl'); }
+  }
+  if (e.cancelable) e.preventDefault();
+  if (q.kind === 'sheet') sheet.style.transform = `translateY(${S.form ? Math.sqrt(q.dy) * 2 : Math.max(0, q.dy)}px)`;
+  if (q.kind === 'row') { const x = Math.min(0, q.dx), go = -x > q.w * .38; q.it.style.transform = `translateX(${x}px)`; if (go !== !!q.go) { q.go = go; buzz(10); q.row.classList.toggle('go', go); } }
+  if (q.kind === 'pull') { q.p = Math.min(110, q.dy * .45); $('#page').style.transform = `translateY(${q.p}px)`; const r = $('#ptr'); r.style.opacity = Math.min(1, q.p / 60); r.firstChild.style.transform = `rotate(${q.p * 4}deg)`; if (q.p > 62 !== !!q.go) { q.go = q.p > 62; buzz(8); } }
+}, { passive: false });
+async function lift(e) {
+  const q = T0; T0 = null; if (!q || !q.kind) return; swiped = Date.now(); const stop = e.type === 'touchcancel', v = q.lt > q.pt ? (q.ly - q.py) / (q.lt - q.pt) : 0;
+  if (q.kind === 'sheet') { const at = Math.max(0, q.dy); if (!stop && !S.form && (at > 130 || (v > .55 && at > 30))) { sheet.style.transform = `translateY(${at}px)`; return closeSheet(at); } const from = sheet.style.transform; sheet.style.transform = ''; move(sheet, [{ transform: from }, { transform: 'none' }], 380); }
+  if (q.kind === 'row') {
+    const from = q.it.style.transform, c = byId(q.row.dataset.swipe);
+    if (!stop && q.go && c && L.isOpen(c) && !S.off) {
+      await move(q.it, [{ transform: from }, { transform: 'translateX(-100%)' }], 180, { fill: 'forwards' }).finished; q.row.style.overflow = 'hidden'; await move(q.row, [{ height: q.row.offsetHeight + 'px' }, { height: 0 }], 200, { fill: 'forwards' }).finished; return busy(null, () => setStatus(c, 'cleared'));
+    }
+    q.it.style.transform = ''; await move(q.it, [{ transform: from }, { transform: 'none' }], 360).finished; q.row.classList.remove('sl', 'go');
+  }
+  if (q.kind === 'cal' && !stop && Math.abs(q.dx) > 45) A.mon({ dataset: { n: q.dx < 0 ? 1 : -1 } });
+  if (q.kind === 'pull') {
+    const p = $('#page'), r = $('#ptr'), from = p.style.transform;
+    if (q.go && !stop) { r.classList.add('spin'); p.style.transform = 'translateY(52px)'; move(p, [{ transform: from }, { transform: 'translateY(52px)' }], 220); await Promise.all([load(), new Promise(z => setTimeout(z, 500))]); }
+    const p2 = $('#page'), now = p.style.transform; r.classList.remove('spin'); r.style.opacity = 0; if (p2) { p2.style.transform = ''; move(p2, [{ transform: now }, { transform: 'none' }], 320); }
+  }
+}
+addEventListener('touchend', lift); addEventListener('touchcancel', lift);
+addEventListener('click', e => { if (Date.now() - swiped < 350 && e.target.closest('[data-swipe],.cal')) { e.stopPropagation(); e.preventDefault(); } }, true);
+start();
