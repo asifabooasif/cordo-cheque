@@ -6,6 +6,8 @@ export const LOCK_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS passkeys (id TEXT PRIMARY KEY, sid TEXT NOT NULL, pub TEXT NOT NULL, alg INTEGER NOT NULL, n INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS challenges (sid TEXT PRIMARY KEY, v TEXT NOT NULL, until INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS sub_owner (endpoint TEXT PRIMARY KEY, sid TEXT NOT NULL)`,
+  // the lock is the owner's choice: locks made while it was compulsory are removed, once
+  `DELETE FROM app_lock WHERE NOT EXISTS (SELECT 1 FROM meta WHERE k='lock_choice')`, `DELETE FROM passkeys WHERE NOT EXISTS (SELECT 1 FROM meta WHERE k='lock_choice')`, `INSERT OR IGNORE INTO meta (k,v) VALUES ('lock_choice','1')`,
   `CREATE TABLE IF NOT EXISTS security_log (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, text TEXT NOT NULL, device TEXT NOT NULL)`,
 ];
 const OPEN = 20 * 60000, TRIES = 5, HEX = /^[0-9a-f]{64}$/, SALT = /^[0-9a-f]{32}$/;
@@ -67,6 +69,10 @@ export async function lockApi(x) { // x: { p, M, req, env, sid, url, body, json,
     const old = await q(env, 'SELECT hash, ck FROM app_lock WHERE sid=?', sid).first(), h = await x.sha(String(b.old || '')); if (old) await x.guard(req, env, () => (x.same(h, old.hash) ? '' : 'Your old PIN is not right.'));
     const ck = old?.ck || b64u(crypto.getRandomValues(new Uint8Array(32)));
     await env.DB.batch([q(env, 'INSERT INTO app_lock (sid,salt,hash,ck,until,tries) VALUES (?1,?2,?3,?4,?5,0) ON CONFLICT(sid) DO UPDATE SET salt=?2, hash=?3, until=?5, tries=0', sid, b.salt, await x.sha(b.key), ck, now + OPEN), note(env, req, old ? 'PIN changed' : 'App lock turned on')]); return json({ ok: true, ck });
+  }
+  if (p === 'lock' && M === 'DELETE') { // the owner does not want the lock any more
+    const h = await x.sha(String((await x.body()).old || '')), old = await q(env, 'SELECT hash FROM app_lock WHERE sid=?', sid).first(); if (!old) return json({ ok: true }); await x.guard(req, env, () => (x.same(h, old.hash) ? '' : 'Your PIN is not right.'));
+    await env.DB.batch([q(env, 'DELETE FROM app_lock WHERE sid=?', sid), q(env, 'DELETE FROM passkeys WHERE sid=?', sid), note(env, req, 'App lock turned off')]); return json({ ok: true });
   }
   if (p === 'lock/key' && post) { // remember this phone's fingerprint or face key
     const b = await x.body(); let ok = false; try { const alg = b.alg === -257 ? -257 : -7; ok = !!un(b.id).length && await check(env, sid, url, 'webauthn.create', un(b.cd), un(b.ad)) && !!(await keyOf(b.pub, alg)); if (ok) await env.DB.batch([q(env, 'DELETE FROM passkeys WHERE sid=?', sid), q(env, 'INSERT INTO passkeys (id,sid,pub,alg,n) VALUES (?,?,?,?,0)', b.id, sid, b.pub, alg), note(env, req, 'Fingerprint or face turned on')]); } catch { ok = false; }
