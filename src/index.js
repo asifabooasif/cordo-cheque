@@ -322,6 +322,14 @@ async function api(req, env) {
     return json({ ok: true });
   }
   if (p === 'push/off' && M === 'POST') { await q(env, 'DELETE FROM subs WHERE endpoint=?', String((await body()).endpoint)).run(); return json({ ok: true }); }
+  if (p === 'push/all' && M === 'POST') { // a test to every phone that has alerts on; the first few at once, the rest within minutes
+    const subs = await all(env, 'SELECT * FROM subs ORDER BY created DESC'), t = Date.now(); if (!subs.length) throw new Bad('No phone has alerts turned on yet.', 409);
+    const last = await getMeta(env, 'test_all'); if (last && t - last < 20000) throw new Bad('A test was just sent. Wait a few seconds, then try again.', 429); await setMeta(env, 'test_all', t).run();
+    const open = await openCheques(env), today = localNow().date, msg = payload(env, { title: 'Test alert', body: 'Alerts are working on this phone.', chequeId: '' }, url.origin, open.filter(c => c.due <= today).length), vapid = await getMeta(env, 'vapid'), jobs = [], now = subs.slice(0, 6), rest = subs.slice(6); let sent = 0, gone = 0, failed = 0;
+    await Promise.all(now.map(async u => { const x = await sendPush(u, msg, vapid, url.origin).catch(() => ({ status: 0 })); if (x.status >= 200 && x.status < 300) { sent++; jobs.push(q(env, 'UPDATE subs SET ok_at=? WHERE endpoint=?', t, u.endpoint)); } else if (x.status === 404 || x.status === 410) { gone++; jobs.push(q(env, 'DELETE FROM subs WHERE endpoint=?', u.endpoint)); } else { failed++; console.log('test push', x.status, x.text); } }));
+    for (const u of rest) jobs.push(q(env, 'INSERT INTO outbox (at, endpoint, payload, next_at) VALUES (?,?,?,?)', t, u.endpoint, msg, t)); if (jobs.length) await env.DB.batch(jobs);
+    return json({ sent, gone, failed, later: rest.length });
+  }
   if (p === 'push/test' && M === 'POST') {
     const b = await body(), u = await q(env, 'SELECT * FROM subs WHERE endpoint=?', String(b.endpoint)).first();
     if (!u) throw new Bad('Alerts are not switched on for this phone.', 409);
