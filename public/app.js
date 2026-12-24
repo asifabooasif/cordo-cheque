@@ -14,7 +14,7 @@ const today = () => L.localNow().date;
 const money = (c, s = true) => L.fmtMoney(c, s);
 const store = { get: k => { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } }, set: (k, v) => { try { v === null ? localStorage.removeItem(k) : localStorage.setItem(k, JSON.stringify(v)); } catch {} } };
 const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-const installed = () => navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
+const installed = () => navigator.standalone === true || ['standalone', 'fullscreen', 'minimal-ui', 'window-controls-overlay'].some(m => matchMedia(`(display-mode: ${m})`).matches);
 
 const P = {
   share: '<path d="M12 15V3M8 7l4-4 4 4M7 11H5v10h14V11h-2"/>', plus: '<rect x="4" y="4" width="16" height="16" rx="4"/><path d="M12 8v8M8 12h8"/>', home: '<path d="M4 11 12 4l8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z"/>', list: '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h6M7 14h3M16 14h1"/>',
@@ -66,11 +66,15 @@ async function start() {
   store.set('cq_last', null);
   gate(h);
 }
-const mustInstall = () => isIOS && !installed() && !DEMO; // on iPhone the app works only from the Home Screen
+const mustInstall = () => !installed() && !DEMO; // the app opens only when it is installed, never inside a browser
 function installGuide() {
-  blank(); if (sheet.open) sheet.close(); const inside = !/Safari\//.test(navigator.userAgent), pad = !/iPhone|iPod/.test(navigator.userAgent), k = i => `<i class="key">${ic(i)}</i>`;
-  app.innerHTML = `<div class="gate inst"><img src="/icons/icon.svg" alt=""><h1>Install the app</h1><p class="mut" style="margin-top:10px">CORDO Cheque works from your Home Screen.</p>
-  <ol class="steps">${inside ? '<li><span>Open this page in <b>Safari</b> first.</span></li>' : ''}<li><span>Tap <b>Share</b> ${k('share')} ${pad ? 'at the top' : 'at the bottom'} of Safari. If you don't see it, tap <b>•••</b> first.</span></li><li><span>Scroll down and tap <b>Add to Home Screen</b> ${k('plus')}</span></li><li><span>Keep <b>Open as Web App</b> on, if you see it. Tap <b>Add</b>.</span></li><li><span>Open <b>Cheques</b> from your Home Screen.</span></li></ol></div>`;
+  blank(); if (sheet.open) sheet.close(); S.guide = true; const ua = navigator.userAgent, k = i => `<i class="key">${ic(i)}</i>`, page = (sub, steps, more = '') => { app.innerHTML = `<div class="gate inst"><img src="/icons/icon.svg" alt=""><h1>${S.done ? 'App installed' : 'Install the app'}</h1><p class="mut" style="margin-top:10px">${sub}</p>${steps.length ? `<ol class="steps">${steps.map(x => `<li><span>${x}</span></li>`).join('')}</ol>` : ''}${more}</div>`; };
+  const last = 'Open <b>Cheques</b> from your Home Screen.', have = '<p class="sm mut" style="margin-top:14px">Already installed? Open <b>Cheques</b> from your Home Screen.</p>';
+  if (S.done) return page(isAndroid ? 'Open Cheques from your Home Screen. It can take a few seconds to appear.' : 'Open Cheques from your apps.', []);
+  if (isIOS) return page('CORDO Cheque works only as an installed app.', [...(/Safari\//.test(ua) ? [] : ['Open this page in <b>Safari</b> first.']), `Tap <b>Share</b> ${k('share')} ${/iPhone|iPod/.test(ua) ? 'at the bottom' : 'at the top'} of Safari. If you don't see it, tap <b>•••</b> first.`, `Scroll down and tap <b>Add to Home Screen</b> ${k('plus')}`, 'Keep <b>Open as Web App</b> on, if you see it. Tap <b>Add</b>.', last], have);
+  if (S.bip) return page('CORDO Cheque works only as an installed app.', [], `<button class="btn" style="margin-top:24px" data-a="install">Install</button>${isAndroid ? have : ''}`);
+  if (isAndroid) return page('CORDO Cheque works only as an installed app.', [...(/; wv\)|FBAN|FBAV|Instagram/.test(ua) || !/Chrome\//.test(ua) ? ['Open this page in <b>Chrome</b> first.'] : []), 'Tap <b>⋮</b> at the top right of Chrome.', 'Tap <b>Add to Home screen</b> or <b>Install app</b>, then <b>Install</b>.', last], have);
+  return page('CORDO Cheque works only as an installed app. It is best on your phone.', ['Open this address on your phone, or stay on this computer in <b>Chrome</b> or <b>Edge</b>.', 'On the computer, click the <b>install</b> icon in the address bar, then <b>Install</b>.']);
 }
 function gate(h, reset) {
   const fresh = !h.setup || reset; S.hello = h; blank();
@@ -183,7 +187,6 @@ function home() {
   const t = today(), all = S.d.cheques, open = all.filter(L.isOpen), lateL = open.filter(late), next = open.filter(c => !late(c)), ret = all.filter(c => c.status === 'returned');
   const wk = next.filter(c => c.due <= L.addDays(t, 7)), cin = wk.filter(c => c.dir === 'in' && c.status !== 'given'), cout = wk.filter(c => c.dir === 'out');
   let h = `<div class="top"><div><h1>Cheques</h1><p class="mut">${L.fmtDate(t, true)}</p></div>${S.sub || S.off ? '' : `<button class="chip on" data-a="on">${ic('bell')}Turn on alerts</button>`}</div>${shop.sw('home')}<div class="stack" style="margin-top:14px">`;
-  if (S.bip && !installed()) h += note('info', 'home', `<b>Install the app on this phone</b><br>It opens full screen from your Home Screen.<button class="btn" data-a="install">Install</button>`);
   h += shop.homeNote() + shortNotes();
   if (!all.length) return h + `<div class="card empty"><h2>Scan your first cheque</h2><p>Point the camera at a cheque. The app reads the number, amount and date, and reminds you ${S.d.settings.days.length ? `from ${S.d.settings.days[0]} days before` : 'before it is due'}.</p><button class="btn" data-a="scan">${ic('scan')}Scan a cheque</button><button class="btn soft" data-a="photo" style="margin-top:10px">${ic('photo')}Choose a photo</button><button class="link" data-a="type" style="margin-top:8px">Type it instead</button></div></div>`;
   const hero = next[0];
@@ -696,8 +699,8 @@ function goTab(t) {
   scrolls[S.tab] = scrollY; scrolls[t] = 0; S.tab = t; S.q = ''; render(); if (inShop()) shop.open().catch(e => e.status === 401 && start());
 }
 addEventListener('popstate', () => { if (S.d && S.tab !== 'home') { S.tab = 'home'; S.q = ''; render(); } });
-addEventListener('beforeinstallprompt', e => { e.preventDefault(); S.bip = e; if (S.d && S.tab === 'home') render(); });
-addEventListener('appinstalled', () => { S.bip = null; if (S.d) render(); });
+addEventListener('beforeinstallprompt', e => { e.preventDefault(); S.bip = e; if (S.guide) installGuide(); });
+addEventListener('appinstalled', () => { S.bip = null; S.done = true; if (S.guide) installGuide(); });
 const byId = id => S.d.cheques.find(c => c.id === id);
 const shop = makeShop({ S, $, esc, money, ic, note, api, toast, busy, render: () => render(), goTab, openSheet, closeSheet, chequeForm, setStatus, load, derive, hex, today, listOf });
 const testAll = async () => { const r = DEMO ? { sent: 1 } : await api('push/all', 'POST', {}); if (r.gone) load(); return [r.sent ? `Test sent to ${r.sent} phone${r.sent > 1 ? 's' : ''}.` : '', r.later ? `${r.later} more will get it in a few minutes.` : '', r.gone ? `${r.gone} old phone${r.gone > 1 ? 's' : ''} removed.` : '', r.failed ? `${r.failed} did not accept it. Try again later.` : ''].filter(Boolean).join(' '); };
@@ -708,7 +711,7 @@ const A = {
   mon: e => { buzz(5); const d = new Date(Date.UTC(+S.month.slice(0, 4), +S.month.slice(5) - 1 + +e.dataset.n, 1)).toISOString().slice(0, 10); S.month = d.slice(0, 7); S.day = S.month === today().slice(0, 7) ? today() : d; render(); move($('.cal'), [{ transform: `translateX(${e.dataset.n * 40}px)`, opacity: 0 }, { transform: 'none', opacity: 1 }], 280); },
   open: e => openCheque(e.dataset.id), close: () => closeSheet(), scan: openScan, endscan: endScan, shoot, snap: () => $('#snap').click(), pickf: () => $('#pickf').click(),
   torch: async e => { const on = e.getAttribute('aria-pressed') !== 'true'; try { await cam.getVideoTracks()[0].applyConstraints({ advanced: [{ torch: on }] }); e.setAttribute('aria-pressed', on); } catch { e.hidden = true; } },
-  install: async () => { const p = S.bip; S.bip = null; if (p) { p.prompt(); await p.userChoice; } render(); },
+  install: async () => { const p = S.bip; S.bip = null; if (p) { p.prompt(); await p.userChoice; } if (S.guide) installGuide(); },
   type: () => chequeForm({ dir: 'in' }), typescan: () => { const photo = S.pending; S.pending = null; endScan(); chequeForm({ dir: 'in', photo }); },
   on: e => busy(e, alertsOn), off: e => busy(e, alertsOff), test: e => busy(e, async () => { if (!DEMO) await api('push/test', 'POST', { endpoint: S.sub.endpoint }); toast(DEMO ? 'Preview only. The real app sends an alert here.' : 'Test alert sent. It should arrive in a few seconds.'); }),
   status: e => busy(e, () => setStatus(byId(e.dataset.id), e.dataset.s)), give: e => giveForm(byId(e.dataset.id)),

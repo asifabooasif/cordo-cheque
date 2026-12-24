@@ -37,7 +37,7 @@ export const GUIDE = [
   ['google ai ask', 'Ask Google AI is a backup reader. It sends that one photo to Google, only when you tap it, and only if a Google key was added in Cloudflare.'],
   ['download excel csv export backup report print', 'In Alerts, under More, tap Download all cheques. It opens in Excel. Do it once a month as a backup.'],
   ['offline internet connection network without', 'Without internet you can still see your last list, but you cannot save or change a cheque, and I cannot listen.'],
-  ['install home screen another phone second android iphone computer share staff', 'Open the app address on the other phone, in Safari on iPhone or Chrome on Android, and choose Add to Home Screen. Sign in with the same password to see the same cheques.'],
+  ['install home screen another phone second android iphone computer share staff', 'Open the app address on the other phone, in Safari on iPhone or Chrome on Android, and choose Add to Home Screen. The app opens only after it is installed. Sign in with the same password to see the same cheques.'],
   ['calendar month see dates', 'The Calendar shows each day with dots: green for money coming in, and another colour for your own cheques. Tap a day to see its cheques.'],
   ['search find look cheque', 'Open Cheques and type a number, a name or an amount in the search box. Or ask me: open cheque 4521.'],
   ['voice talk speak microphone mic listen hear you conversation', 'Tap the microphone once and talk normally. I answer, then I listen again. Say stop when you are finished. Tap me while I am talking to interrupt.'],
