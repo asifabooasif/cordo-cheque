@@ -141,7 +141,7 @@ const listOf = a => `<div class="list">${a.map(row).join('')}</div>`;
 const sum = a => a.reduce((t, c) => t + c.amount, 0);
 const NAV = [['home', 'Home', 'home'], ['list', 'Cheques', 'list'], ['scan', 'Scan', 'scan'], ['cal', 'Calendar', 'cal'], ['set', 'Alerts', 'bell']];
 const TITLE = { home: 'Cheques', list: 'Cheques', cal: 'Calendar', set: 'Alerts', ...TITLES }, ORDER = ['home', 'list', 'cal', 'set', ...TABS], scrolls = {};
-const inShop = () => TABS.includes(S.tab), navNow = () => (inShop() && S.d.shop ? SNAV : NAV);
+const inShop = () => TABS.includes(S.tab), navNow = () => (inShop() ? SNAV : NAV);
 const navHtml = () => `${navNow().map(([k, t, i]) => (k === 'scan' ? `<button class="go" data-a="scan"><i>${ic(i)}</i>${t}</button>` : `<button data-a="tab" data-t="${k}">${ic(i)}${t}</button>`)).join('')}`;
 function shell() { // the bars are drawn once and stay still; only the page inside changes
   if ($('#page')) return; $('#splash')?.remove();
