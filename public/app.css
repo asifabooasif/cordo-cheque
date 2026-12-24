@@ -184,3 +184,4 @@ a.btn{text-decoration:none}
 body.shopside .note.info{color:#07524b}
 .sides small{margin-left:7px;font-size:11.5px;font-weight:600;border-radius:7px;padding:2px 7px;background:#dff1ee;color:#0b6b63}
 .soon{text-align:center;padding:26vh 0 0}.soon h2{margin-top:16px;font-size:24px}
+.key{display:inline-grid;place-items:center;width:30px;height:30px;border-radius:9px;background:var(--acs);color:var(--ac);vertical-align:middle;margin:0 2px}.key .ic{width:18px;height:18px}

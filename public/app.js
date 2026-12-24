@@ -17,7 +17,7 @@ const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platfor
 const installed = () => navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
 
 const P = {
-  home: '<path d="M4 11 12 4l8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z"/>', list: '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h6M7 14h3M16 14h1"/>',
+  share: '<path d="M12 15V3M8 7l4-4 4 4M7 11H5v10h14V11h-2"/>', plus: '<rect x="4" y="4" width="16" height="16" rx="4"/><path d="M12 8v8M8 12h8"/>', home: '<path d="M4 11 12 4l8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z"/>', list: '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h6M7 14h3M16 14h1"/>',
   pen: '<path d="M4 20h4L19 9l-4-4L4 16zM13 7l4 4"/>', photo: '<rect x="3" y="5" width="18" height="14" rx="2.5"/><circle cx="8.5" cy="10" r="1.6"/><path d="m4 17 5-4 3 2 4-4 5 5"/>', turn: '<path d="M20 12a8 8 0 1 1-2.6-5.9M20 3v4.5h-4.5"/>',
   scan: '<path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2M4 12h16"/>', cal: '<rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M8 3v4M16 3v4"/>',
   mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>', light: '<path d="M13 3 5 14h6l-1 7 8-11h-6z"/>', bell: '<path d="M6 16V11a6 6 0 1 1 12 0v5l1.5 2h-15zM10 21h4"/>', x: '<path d="M6 6l12 12M18 6 6 18"/>', warn: '<path d="M12 4 2.8 19.5h18.4zM12 10v4M12 17v.2"/>', ok: '<path d="m5 13 4 4L19 7"/>', left: '<path d="m15 5-7 7 7 7"/>', right: '<path d="m9 5 7 7-7 7"/>',
@@ -56,6 +56,7 @@ const blank = () => { $('#splash')?.remove(); $('#mic')?.remove(); closeVoice();
 function offline(m) { blank(); app.innerHTML = `<div class="gate"><h1>Can't connect</h1><p class="mut" style="margin:10px 0 22px">${esc(m)}</p><button class="btn" data-a="retry">Try again</button></div>`; }
 
 async function start() {
+  if (mustInstall()) return installGuide();
   if (sheet.open) sheet.close(); S.d = store.get('cq_last');
   if (S.d) { // open at once with what this phone already has, then refresh quietly
     render(); const go = afterOpen(true); await load(); await go; return S.d && !S.off ? readSub() : undefined;
@@ -63,14 +64,13 @@ async function start() {
   let h; try { h = await api('hello'); } catch (e) { return offline(e.message); }
   if (h.signedIn) { await load(); afterOpen(); return; }
   store.set('cq_last', null);
-  if (isIOS && !installed() && !S.skip) return installGuide();
   gate(h);
 }
+const mustInstall = () => isIOS && !installed() && !DEMO; // on iPhone the app works only from the Home Screen
 function installGuide() {
-  blank();
-  app.innerHTML = `<div class="gate"><img src="/icons/icon.svg" alt=""><h1>Put CORDO Cheque on your iPhone</h1><p class="mut" style="margin-top:10px">Alerts only work from the Home Screen app, so do this first.</p>
-  <ol class="steps"><li><span>Tap the <b>Share</b> button in Safari.</span></li><li><span>Choose <b>Add to Home Screen</b>. If you see <b>Open as Web App</b>, keep it on. Then tap <b>Add</b>.</span></li><li><span>Open <b>Cheques</b> from your Home Screen.</span></li></ol>
-  <button class="btn plain" data-a="skip">Continue in Safari without alerts</button></div>`;
+  blank(); if (sheet.open) sheet.close(); const inside = !/Safari\//.test(navigator.userAgent), pad = !/iPhone|iPod/.test(navigator.userAgent), k = i => `<i class="key">${ic(i)}</i>`;
+  app.innerHTML = `<div class="gate inst"><img src="/icons/icon.svg" alt=""><h1>Install the app</h1><p class="mut" style="margin-top:10px">CORDO Cheque works from your Home Screen.</p>
+  <ol class="steps">${inside ? '<li><span>Open this page in <b>Safari</b> first.</span></li>' : ''}<li><span>Tap <b>Share</b> ${k('share')} ${pad ? 'at the top' : 'at the bottom'} of Safari. If you don't see it, tap <b>•••</b> first.</span></li><li><span>Scroll down and tap <b>Add to Home Screen</b> ${k('plus')}</span></li><li><span>Keep <b>Open as Web App</b> on, if you see it. Tap <b>Add</b>.</span></li><li><span>Open <b>Cheques</b> from your Home Screen.</span></li></ol></div>`;
 }
 function gate(h, reset) {
   const fresh = !h.setup || reset; S.hello = h; blank();
@@ -703,7 +703,7 @@ const shop = makeShop({ S, $, esc, money, ic, note, api, toast, busy, render: ()
 const testAll = async () => { const r = DEMO ? { sent: 1 } : await api('push/all', 'POST', {}); if (r.gone) load(); return [r.sent ? `Test sent to ${r.sent} phone${r.sent > 1 ? 's' : ''}.` : '', r.later ? `${r.later} more will get it in a few minutes.` : '', r.gone ? `${r.gone} old phone${r.gone > 1 ? 's' : ''} removed.` : '', r.failed ? `${r.failed} did not accept it. Try again later.` : ''].filter(Boolean).join(' '); };
 const A = {
   testall: e => busy(e, async () => toast(await testAll())),  ...shop.A, s_show: e => { hands = false; closeVoice(); if (sheet.open) closeSheet(); if (S.tab !== e.dataset.t) goTab(e.dataset.t); if (e.dataset.id) setTimeout(() => shop.ready() && shop.openOne(e.dataset.id), 260); },
-  usevoice: e => { store.set('cq_voice', e.dataset.v); pickVoice(); A.voicetry(); }, retry: () => (S.d ? load() : start()), skip: () => { S.skip = true; start(); }, forgot: () => gate(S.hello, true),
+  usevoice: e => { store.set('cq_voice', e.dataset.v); pickVoice(); A.voicetry(); }, retry: () => (S.d ? load() : start()), forgot: () => gate(S.hello, true),
   tab: e => goTab(e.dataset.t), view: e => { S.view = e.dataset.v; S.q = ''; render(); }, day: e => { S.day = e.dataset.d; render(); },
   mon: e => { buzz(5); const d = new Date(Date.UTC(+S.month.slice(0, 4), +S.month.slice(5) - 1 + +e.dataset.n, 1)).toISOString().slice(0, 10); S.month = d.slice(0, 7); S.day = S.month === today().slice(0, 7) ? today() : d; render(); move($('.cal'), [{ transform: `translateX(${e.dataset.n * 40}px)`, opacity: 0 }, { transform: 'none', opacity: 1 }], 280); },
   open: e => openCheque(e.dataset.id), close: () => closeSheet(), scan: openScan, endscan: endScan, shoot, snap: () => $('#snap').click(), pickf: () => $('#pickf').click(),
