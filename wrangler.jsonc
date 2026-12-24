@@ -1,0 +1,11 @@
+{
+  // CORDO Cheque: one Cloudflare Worker holds the app, the database and the alert clock.
+  "name": "cordo-cheque",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-01",
+  "keep_vars": true,
+  "assets": { "directory": "./public", "binding": "ASSETS", "not_found_handling": "single-page-application", "run_worker_first": ["/api/*"] },
+  "d1_databases": [{ "binding": "DB", "database_name": "cordo-cheque" }],
+  "triggers": { "crons": ["* * * * *"] },
+  "observability": { "enabled": true }
+}
