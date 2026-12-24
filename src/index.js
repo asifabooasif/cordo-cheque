@@ -3,6 +3,7 @@ import { cleanCheque, cleanSettings, DEFAULT_SETTINGS, NEXT, firstStatus, STATUS
 import { newVapid, sendPush, allowedEndpoint } from './push.js';
 import { askGemini } from './scan.js';
 import { canAssist, hear, understand } from './assist.js';
+import { SHOP_SCHEMA, shopStep, shopData, shopNames, saveMe, shopAlerts, tidyShop } from './shop.js';
 
 const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)`,
@@ -22,6 +23,7 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS lessons (id INTEGER PRIMARY KEY AUTOINCREMENT, v INTEGER NOT NULL, label TEXT NOT NULL, t INTEGER NOT NULL, k REAL NOT NULL, f TEXT NOT NULL, at INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS runs (slot TEXT PRIMARY KEY, at INTEGER NOT NULL, count INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, endpoint TEXT NOT NULL, payload TEXT NOT NULL, tries INTEGER NOT NULL DEFAULT 0, next_at INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'wait', info TEXT NOT NULL DEFAULT '')`,
+  ...SHOP_SCHEMA,
 ];
 let ready;
 const init = env => (ready ||= env.DB.batch(SCHEMA.map(s => env.DB.prepare(s))).catch(e => { ready = null; throw e; }));
@@ -53,7 +55,7 @@ async function state(env) {
     all(env, 'SELECT substr(endpoint,-24) AS tail, device, created, ok_at AS okAt FROM subs ORDER BY created DESC'), getMeta(env, 'beat'),
     all(env, `SELECT at, payload, state FROM outbox ORDER BY id DESC LIMIT 15`),
   ]);
-  return { cheques: ch, accounts: ac, settings: s, pushKey: vapid.pub, devices: subs, beat, ai: !!env.GEMINI_API_KEY, talk: canAssist(env), now: localNow(),
+  return { cheques: ch, accounts: ac, settings: s, pushKey: vapid.pub, devices: subs, beat, ai: !!env.GEMINI_API_KEY, talk: canAssist(env), shop: !!env.SHOP_KEY, now: localNow(),
     sent: sent.map(x => { const p = JSON.parse(x.payload).notification; return { at: x.at, title: p.title, state: x.state }; }) };
 }
 
@@ -85,7 +87,7 @@ async function guard(req, env, check) {
 // ---------- alerts ----------
 const payload = (env, a, origin, badge) => JSON.stringify({
   web_push: 8030, // newer iPhones can show this even if the app's own code does not start
-  notification: { title: a.title, body: a.body, navigate: `${origin}/?${a.chequeId ? 'c=' + a.chequeId : 'tab=home'}`, silent: false, app_badge: String(badge) },
+  notification: { title: a.title, body: a.body, navigate: `${origin}/?${a.shop ? 'go=shop' + (a.shop.length > 1 ? '&sc=' + encodeURIComponent(a.shop) : '') : a.chequeId ? 'c=' + a.chequeId : 'tab=home'}`, silent: false, app_badge: String(badge) },
 });
 const openCheques = env => all(env, `SELECT ${COLS} ${FROM} WHERE c.deleted=0 AND c.muted=0 AND c.status IN ('hand','given','deposited','issued')`);
 
@@ -109,9 +111,14 @@ export async function tick(env, ms) {
     try { await env.DB.batch(jobs); } catch (e) { if (!/UNIQUE/i.test(String(e))) throw e; }
   }
   await flush(env, ms);
+  if (env.SHOP_KEY) try { // the shop link must never be able to hold up the owner's own alerts
+    await shopStep(env, ms);
+    await shopAlerts(env, ms, s, async a => { const [subs, open] = await Promise.all([all(env, 'SELECT endpoint FROM subs'), openCheques(env)]), badge = open.filter(c => c.due <= now.date).length; return subs.map(u => q(env, 'INSERT INTO outbox (at, endpoint, payload, next_at) VALUES (?,?,?,?)', ms, u.endpoint, payload(env, a, origin, badge), ms)); });
+  } catch (e) { console.error('shop', e.stack || String(e)); }
+  if (env.SHOP_KEY) await flush(env, ms, 2);
   if (now.time === '03:00') await env.DB.batch([
     q(env, `DELETE FROM outbox WHERE at<?`, ms - 30 * 86400000), q(env, 'DELETE FROM runs WHERE at<?', ms - 60 * 86400000),
-    q(env, 'DELETE FROM sessions WHERE created<?', ms - 366 * 86400000),
+    q(env, 'DELETE FROM sessions WHERE created<?', ms - 366 * 86400000), ...tidyShop(env, ms),
   ]);
 }
 async function flush(env, ms, max = 4) { // a few per minute keeps inside the free plan's processing limit
@@ -176,6 +183,26 @@ async function api(req, env) {
     const r = await askGemini(env, b64);
     if (r.error) throw new Bad(r.error, 502);
     return json(readScan(r.data, await accounts(env), day));
+  }
+
+  // the shop's cheque manager, view only, behind its own PIN
+  if (p === 'shop' || p.startsWith('shop/')) {
+    const pin = await getMeta(env, 'shop_pin'), HEX = /^[0-9a-f]{64}$/, LONG = 10 * 60000, letIn = () => q(env, 'INSERT INTO shop_open (sid, until) VALUES (?1,?2) ON CONFLICT(sid) DO UPDATE SET until=?2', sid, Date.now() + LONG);
+    if (p === 'shop/lock' && M === 'POST') { await q(env, 'DELETE FROM shop_open WHERE sid=?', sid).run(); return json({ ok: true }); }
+    if (p === 'shop/pin' && M === 'POST') { // the first PIN needs nothing more; a new one needs the app password
+      const b = await body(); if (!HEX.test(b.key) || !/^[0-9a-f]{32}$/.test(b.salt)) throw new Bad('Please try again.');
+      if (pin) { const h = await sha(String(b.pass || '')); await guard(req, env, () => (same(h, owner.hash) ? '' : 'That password is not right.')); }
+      await env.DB.batch([setMeta(env, 'shop_pin', { salt: b.salt, hash: await sha(b.key) }), q(env, 'DELETE FROM shop_open'), letIn()]); return json({ ok: true });
+    }
+    if (p === 'shop/open' && M === 'POST') { const h = await sha(String((await body()).key || '')); await guard(req, env, () => (pin && same(h, pin.hash) ? '' : 'That PIN is not right.')); await letIn().run(); return json({ ok: true }); }
+    const until = await q(env, 'SELECT until FROM shop_open WHERE sid=?', sid).first('until');
+    if (!pin || !until || until < Date.now()) return json({ locked: true, first: !pin, salt: pin?.salt || '', error: 'The shop is locked.' }, 423);
+    if (until < Date.now() + LONG - 60000) await letIn().run();
+    if (p === 'shop/sync' && M === 'POST') { if (!env.SHOP_KEY) throw new Bad('Add SHOP_KEY in Cloudflare first.', 409); const s = await shopStep(env, Date.now(), true); return json({ ok: !!s.ok, busy: !!s.full, got: s.full?.got || s.n || 0, err: s.err || '', at: s.at || 0 }); }
+    if (p === 'shop' && M === 'GET') { if (!env.SHOP_KEY) return json({ off: true }); return new Response(await shopData(env), { headers: { 'Content-Type': 'application/json', ...HEAD } }); }
+    if (p === 'shop/names' && M === 'GET') return json({ names: await shopNames(env) });
+    if (p === 'shop/me' && M === 'PUT') return json({ me: await saveMe(env, await body()) });
+    throw new Bad('Not found.', 404);
   }
 
   // the talking assistant: a short recording in, words out; and help with sentences the app did not understand
