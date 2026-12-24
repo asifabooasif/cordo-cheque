@@ -39,7 +39,7 @@ export async function askGemini(env, b64) {
     const e = (await r.text()).slice(0, 400); console.log('gemini', m, r.status, e);
     if (r.status === 429) last = 'The AI reader has reached its limit for now. Wait a little, or type the details.';
     else if (r.status === 400 && /location/i.test(e)) last = 'Google refused the scan because of the server location. Type the details for now.';
-    else if (r.status === 400 && /api key/i.test(e) || r.status === 401 || r.status === 403) return { error: 'Google did not accept the AI key. Check GEMINI_API_KEY in Cloudflare.' };
+    else if (r.status === 400 && /api key/i.test(e) || r.status === 401 || r.status === 403) return { error: 'Google did not accept the AI key. Please contact CORDO.' };
   }
   return { error: last };
 }

@@ -5,6 +5,8 @@ import { askGemini } from './scan.js';
 import { canAssist, hear, understand } from './assist.js';
 import { SHOP_SCHEMA, shopStep, shopData, shopNames, saveMe, shopAlerts, tidyShop } from './shop.js';
 
+import { LOCK_SCHEMA, lockApi, lockInfo, locked, seen, note, drop, dropAll, tidyLock, idle, device } from './lock.js';
+
 const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, created INTEGER NOT NULL)`,
@@ -23,7 +25,7 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS lessons (id INTEGER PRIMARY KEY AUTOINCREMENT, v INTEGER NOT NULL, label TEXT NOT NULL, t INTEGER NOT NULL, k REAL NOT NULL, f TEXT NOT NULL, at INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS runs (slot TEXT PRIMARY KEY, at INTEGER NOT NULL, count INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, endpoint TEXT NOT NULL, payload TEXT NOT NULL, tries INTEGER NOT NULL DEFAULT 0, next_at INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'wait', info TEXT NOT NULL DEFAULT '')`,
-  ...SHOP_SCHEMA,
+  ...SHOP_SCHEMA, ...LOCK_SCHEMA,
 ];
 let ready;
 const init = env => (ready ||= env.DB.batch(SCHEMA.map(s => env.DB.prepare(s))).catch(e => { ready = null; throw e; }));
@@ -32,7 +34,7 @@ const all = async (env, sql, ...a) => (await q(env, sql, ...a).all()).results;
 const getMeta = async (env, k) => { const r = await q(env, 'SELECT v FROM meta WHERE k=?', k).first(); return r ? JSON.parse(r.v) : null; };
 const setMeta = (env, k, v) => q(env, 'INSERT INTO meta (k,v) VALUES (?1,?2) ON CONFLICT(k) DO UPDATE SET v=?2', k, JSON.stringify(v));
 
-const HEAD = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' };
+const HEAD = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'Strict-Transport-Security': 'max-age=31536000; includeSubDomains', 'Cross-Origin-Resource-Policy': 'same-origin' };
 const json = (o, status = 200, h = {}) => new Response(JSON.stringify(o), { status, headers: { 'Content-Type': 'application/json', ...HEAD, ...h } });
 class Bad extends Error { constructor(m, s = 400) { super(m); this.status = s; } }
 const hex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
@@ -49,10 +51,10 @@ const settings = async env => cleanSettings((await getMeta(env, 'settings')) || 
 const one = async (env, id) => { const c = await q(env, `SELECT ${COLS} ${FROM} WHERE c.id=? AND c.deleted=0`, id).first(); if (!c) throw new Bad('That cheque was not found. It may have been deleted.', 404); return c; };
 const log = (env, id, text) => q(env, 'INSERT INTO events (cheque_id, at, text) VALUES (?,?,?)', id, Date.now(), text);
 
-async function state(env) {
+async function state(env, sid) {
   const [ch, ac, s, vapid, subs, beat, sent] = await Promise.all([
     all(env, `SELECT ${COLS} ${FROM} WHERE c.deleted=0 ORDER BY c.due, c.created`), accounts(env), settings(env), getMeta(env, 'vapid'),
-    all(env, 'SELECT substr(endpoint,-24) AS tail, device, created, ok_at AS okAt FROM subs ORDER BY created DESC'), getMeta(env, 'beat'),
+    all(env, 'SELECT substr(s.endpoint,-24) AS tail, s.device, s.created, s.ok_at AS okAt, (o.sid=?) AS mine FROM subs s LEFT JOIN sub_owner o ON o.endpoint=s.endpoint ORDER BY s.created DESC', sid), getMeta(env, 'beat'),
     all(env, `SELECT at, payload, state FROM outbox ORDER BY id DESC LIMIT 15`),
   ]);
   return { cheques: ch, accounts: ac, settings: s, pushKey: vapid.pub, devices: subs, beat, ai: !!env.GEMINI_API_KEY, talk: canAssist(env), shop: !!env.SHOP_KEY, now: localNow(),
@@ -60,17 +62,17 @@ async function state(env) {
 }
 
 // ---------- sign-in ----------
-const COOKIE = 'cq';
-const cookie = (req, v, age) => `${COOKIE}=${v}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${age}${new URL(req.url).protocol === 'https:' ? '; Secure' : ''}`;
+const secure = req => new URL(req.url).protocol === 'https:'; // __Host- : the cookie can never be set or read by another address
+const cookie = (req, v, age) => `${secure(req) ? '__Host-cq' : 'cq'}=${v}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${age}${secure(req) ? '; Secure' : ''}`;
 async function signedIn(req, env) {
-  const m = (req.headers.get('Cookie') || '').match(/(?:^|;\s*)cq=([0-9a-f]{64})/);
+  const c = req.headers.get('Cookie') || '', m = c.match(/(?:^|;\s*)__Host-cq=([0-9a-f]{64})/) || c.match(/(?:^|;\s*)cq=([0-9a-f]{64})/);
   if (!m) return null;
   const id = await sha(m[1]), r = await q(env, 'SELECT created FROM sessions WHERE id=?', id).first();
   return r && Date.now() - r.created < 365 * 86400000 ? id : null;
 }
 async function newSession(req, env) {
   const t = hex(crypto.getRandomValues(new Uint8Array(32)));
-  await q(env, 'INSERT INTO sessions (id, created) VALUES (?,?)', await sha(t), Date.now()).run();
+  const id = await sha(t); await env.DB.batch([q(env, 'INSERT INTO sessions (id, created) VALUES (?,?)', id, Date.now()), seen(env, req, id)]);
   return json({ ok: true }, 200, { 'Set-Cookie': cookie(req, t, 365 * 86400) });
 }
 async function guard(req, env, check) {
@@ -80,14 +82,19 @@ async function guard(req, env, check) {
   const bad = check();
   if (bad) {
     await env.DB.batch([q(env, 'INSERT INTO tries (ip, at) VALUES (?,?)', ip, Date.now()), q(env, 'DELETE FROM tries WHERE at<?', since)]);
+    if (n === 4) { await note(env, req, 'Wrong password or PIN typed 5 times').run(); await alarm(env, 'Wrong password typed 5 times', `On ${device(req)}. If this was not you, change your password.`); }
     throw new Bad(bad, 401);
   }
+}
+async function alarm(env, title, body) { // a security message to every phone with alerts on
+  const [subs, origin] = await Promise.all([all(env, 'SELECT endpoint FROM subs'), getMeta(env, 'origin')]), t = Date.now(); if (!origin || !subs.length) return;
+  await env.DB.batch(subs.map(u => q(env, 'INSERT INTO outbox (at, endpoint, payload, next_at) VALUES (?,?,?,?)', t, u.endpoint, payload(env, { title, body, go: 'security' }, origin, 0), t))); await flush(env, t, 6).catch(() => {});
 }
 
 // ---------- alerts ----------
 const payload = (env, a, origin, badge) => JSON.stringify({
   web_push: 8030, // newer iPhones can show this even if the app's own code does not start
-  notification: { title: a.title, body: a.body, navigate: `${origin}/?${a.shop ? 'go=shop' + (a.shop.length > 1 ? '&sc=' + encodeURIComponent(a.shop) : '') : a.chequeId ? 'c=' + a.chequeId : 'tab=home'}`, silent: false, app_badge: String(badge) },
+  notification: { title: a.title, body: a.body, navigate: `${origin}/?${a.go ? 'go=' + a.go : a.shop ? 'go=shop' + (a.shop.length > 1 ? '&sc=' + encodeURIComponent(a.shop) : '') : a.chequeId ? 'c=' + a.chequeId : 'tab=home'}`, silent: false, app_badge: String(badge) },
 });
 const openCheques = env => all(env, `SELECT ${COLS} ${FROM} WHERE c.deleted=0 AND c.muted=0 AND c.status IN ('hand','given','deposited','issued')`);
 
@@ -118,7 +125,7 @@ export async function tick(env, ms) {
   if (env.SHOP_KEY) await flush(env, ms, 2);
   if (now.time === '03:00') await env.DB.batch([
     q(env, `DELETE FROM outbox WHERE at<?`, ms - 30 * 86400000), q(env, 'DELETE FROM runs WHERE at<?', ms - 60 * 86400000),
-    q(env, 'DELETE FROM sessions WHERE created<?', ms - 366 * 86400000), ...tidyShop(env, ms),
+    q(env, 'DELETE FROM sessions WHERE created<?', ms - 366 * 86400000), ...tidyShop(env, ms), ...(await idle(env, ms)), ...tidyLock(env, ms),
   ]);
 }
 async function flush(env, ms, max = 4) { // a few per minute keeps inside the free plan's processing limit
@@ -149,32 +156,35 @@ async function api(req, env) {
   await init(env);
   const url = new URL(req.url), p = url.pathname.slice(5), M = req.method;
   if (M !== 'GET' && req.headers.get('X-Cordo') !== '1') throw new Bad('Blocked.', 403);
+  { const o = req.headers.get('Origin'); if (o && o !== url.origin || req.headers.get('Sec-Fetch-Site') === 'cross-site') throw new Bad('Blocked.', 403); }
   const body = async () => { try { const b = await req.json(); if (b && typeof b === 'object') return b; } catch {} throw new Bad('The app sent something the server could not read.'); };
   const owner = await getMeta(env, 'owner');
 
-  if (p === 'hello') return json({ setup: !!owner, codeSet: !!env.SETUP_CODE, salt: owner?.salt || '', signedIn: !!(owner && await signedIn(req, env)) });
+  if (p === 'hello') { const id = owner && await signedIn(req, env); return json({ setup: !!owner, codeSet: !!env.SETUP_CODE, salt: owner?.salt || '', signedIn: !!id, lock: id ? await lockInfo(env, id) : null }); }
   if (p === 'setup' && M === 'POST') { // first use, or a forgotten password: both need the setup code kept in Cloudflare
     const b = await body();
-    if (!env.SETUP_CODE || env.SETUP_CODE.length < 6) throw new Bad('Add SETUP_CODE (6 or more characters) in Cloudflare first.', 409);
+    if (!env.SETUP_CODE || env.SETUP_CODE.length < 6) throw new Bad('This app is not ready yet. Please contact CORDO.', 409);
     if (!/^[0-9a-f]{64}$/.test(b.key) || !/^[0-9a-f]{32}$/.test(b.salt)) throw new Bad('Please try again.');
     const [x, y] = await Promise.all([sha(String(b.code || '').trim()), sha(env.SETUP_CODE.trim())]);
     await guard(req, env, () => (same(x, y) ? '' : 'That setup code is not right.'));
     if (!(await getMeta(env, 'vapid'))) await q(env, 'INSERT OR IGNORE INTO meta (k,v) VALUES (?,?)', 'vapid', JSON.stringify(await newVapid())).run();
-    await env.DB.batch([setMeta(env, 'owner', { salt: b.salt, hash: await sha(b.key) }), setMeta(env, 'origin', url.origin), q(env, 'DELETE FROM sessions')]);
+    await env.DB.batch([setMeta(env, 'owner', { salt: b.salt, hash: await sha(b.key) }), setMeta(env, 'origin', url.origin), ...dropAll(env), note(env, req, owner ? 'New password set with the setup code' : 'App set up')]); if (owner) await alarm(env, 'New password was set', `On ${device(req)}, with the setup code.`); if (owner) await q(env, 'DELETE FROM subs').run();
     return newSession(req, env);
   }
   if (p === 'login' && M === 'POST') {
     const b = await body(), h = await sha(String(b.key || ''));
     await guard(req, env, () => (owner && same(h, owner.hash) ? '' : 'That password is not right.'));
-    return newSession(req, env);
+    await note(env, req, 'Signed in').run(); await alarm(env, 'New sign-in to your cheques', `On ${device(req)}. If this was not you, open Security and sign it out.`); return newSession(req, env);
   }
   const sid = owner && await signedIn(req, env);
   if (!sid) throw new Bad('Please sign in.', 401);
-  if (p === 'logout' && M === 'POST') { await q(env, 'DELETE FROM sessions WHERE id=?', sid).run(); return json({ ok: true }, 200, { 'Set-Cookie': cookie(req, '', 0) }); }
-  if (p === 'state') return json(await state(env));
+  if (p === 'logout' && M === 'POST') { await env.DB.batch(drop(env, sid)); return json({ ok: true }, 200, { 'Set-Cookie': cookie(req, '', 0) }); }
+  if (p === 'lock' || p.startsWith('lock/')) return lockApi({ p, M, req, env, sid, url, body, json, Bad, sha, same, guard, owner, setMeta, alarm: (t, b) => alarm(env, t, b) });
+  { const l = await locked(env, sid); if (l) return json(l, 423); } // a locked app gets nothing
+  if (p === 'state') { await seen(env, req, sid).run(); return json(await state(env, sid)); }
 
   if (p === 'scan' && M === 'POST') {
-    if (!env.GEMINI_API_KEY) throw new Bad('Scanning is not switched on yet. Add GEMINI_API_KEY in Cloudflare, or type the details.', 409);
+    if (!env.GEMINI_API_KEY) throw new Bad('This reader is not switched on. Please type the details.', 409);
     const b64 = await req.text();
     if (b64.length < 1000 || b64.length > 3e6 || !/^[A-Za-z0-9+/]+={0,2}$/.test(b64)) throw new Bad('That photo could not be used. Try again.');
     const day = localNow().date, use = (await getMeta(env, 'scans')) || {}, n = use.day === day ? use.n : 0;
@@ -198,7 +208,7 @@ async function api(req, env) {
     const until = await q(env, 'SELECT until FROM shop_open WHERE sid=?', sid).first('until');
     if (!pin || !until || until < Date.now()) return json({ locked: true, first: !pin, salt: pin?.salt || '', error: 'The shop is locked.' }, 423);
     if (until < Date.now() + LONG - 60000) await letIn().run();
-    if (p === 'shop/sync' && M === 'POST') { if (!env.SHOP_KEY) throw new Bad('Add SHOP_KEY in Cloudflare first.', 409); const s = await shopStep(env, Date.now(), true); return json({ ok: !!s.ok, busy: !!s.full, got: s.full?.got || s.n || 0, err: s.err || '', at: s.at || 0 }); }
+    if (p === 'shop/sync' && M === 'POST') { if (!env.SHOP_KEY) throw new Bad('The shop section is coming soon.', 409); const s = await shopStep(env, Date.now(), true); return json({ ok: !!s.ok, busy: !!s.full, got: s.full?.got || s.n || 0, err: s.err || '', at: s.at || 0 }); }
     if (p === 'shop' && M === 'GET') { if (!env.SHOP_KEY) return json({ off: true }); return new Response(await shopData(env), { headers: { 'Content-Type': 'application/json', ...HEAD } }); }
     if (p === 'shop/names' && M === 'GET') return json({ names: await shopNames(env) });
     if (p === 'shop/me' && M === 'PUT') return json({ me: await saveMe(env, await body()) });
@@ -207,7 +217,7 @@ async function api(req, env) {
 
   // the talking assistant: a short recording in, words out; and help with sentences the app did not understand
   if ((p === 'hear' || p === 'assist') && M === 'POST') {
-    if (!canAssist(env)) throw new Bad('Listening is not switched on in Cloudflare yet.', 409);
+    if (!canAssist(env)) throw new Bad('Listening is not switched on yet.', 409);
     const day = localNow().date, use = (await getMeta(env, 'talks')) || {}, n = use.day === day ? use.n : 0; if (n >= 1200) throw new Bad('That is a lot of talking for one day. Please type, or try again tomorrow.', 429);
     const names = [...new Set((await all(env, 'SELECT party, given_to AS g FROM cheques WHERE deleted=0 ORDER BY updated DESC LIMIT 200')).flatMap(c => [c.party, c.g]).filter(Boolean))].slice(0, 40); let r;
     if (p === 'hear') { const b64 = await req.text(); if (b64.length < 2000 || b64.length > 1.4e6 || !/^[A-Za-z0-9+/]+={0,2}$/.test(b64)) throw new Bad('That recording could not be used. Try again.'); await setMeta(env, 'talks', { day, n: n + 1 }).run(); r = await hear(env, b64, names); }
@@ -318,7 +328,7 @@ async function api(req, env) {
     await env.DB.batch([
       ...(b.old && b.old !== b.endpoint ? [q(env, 'DELETE FROM subs WHERE endpoint=?', String(b.old))] : []),
       q(env, 'INSERT INTO subs (endpoint,p256dh,auth,device,created) VALUES (?1,?2,?3,?4,?5) ON CONFLICT(endpoint) DO UPDATE SET p256dh=?2, auth=?3, device=?4', b.endpoint, b.p256dh, b.auth, String(b.device || 'Phone').slice(0, 40), Date.now()),
-      setMeta(env, 'origin', url.origin)]);
+      q(env, 'INSERT INTO sub_owner (endpoint, sid) VALUES (?1,?2) ON CONFLICT(endpoint) DO UPDATE SET sid=?2', b.endpoint, sid), setMeta(env, 'origin', url.origin)]);
     return json({ ok: true });
   }
   if (p === 'push/off' && M === 'POST') { await q(env, 'DELETE FROM subs WHERE endpoint=?', String((await body()).endpoint)).run(); return json({ ok: true }); }
