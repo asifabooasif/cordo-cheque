@@ -14,6 +14,7 @@ const installed = () => navigator.standalone === true || matchMedia('(display-mo
 
 const P = {
   home: '<path d="M4 11 12 4l8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z"/>', list: '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h6M7 14h3M16 14h1"/>',
+  pen: '<path d="M4 20h4L19 9l-4-4L4 16zM13 7l4 4"/>', photo: '<rect x="3" y="5" width="18" height="14" rx="2.5"/><circle cx="8.5" cy="10" r="1.6"/><path d="m4 17 5-4 3 2 4-4 5 5"/>', turn: '<path d="M20 12a8 8 0 1 1-2.6-5.9M20 3v4.5h-4.5"/>',
   scan: '<path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2M4 12h16"/>', cal: '<rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M8 3v4M16 3v4"/>',
   mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>', light: '<path d="M13 3 5 14h6l-1 7 8-11h-6z"/>', bell: '<path d="M6 16V11a6 6 0 1 1 12 0v5l1.5 2h-15zM10 21h4"/>', x: '<path d="M6 6l12 12M18 6 6 18"/>', warn: '<path d="M12 4 2.8 19.5h18.4zM12 10v4M12 17v.2"/>', ok: '<path d="m5 13 4 4L19 7"/>', left: '<path d="m15 5-7 7 7 7"/>', right: '<path d="m9 5 7 7-7 7"/>',
 };
@@ -177,7 +178,7 @@ function home() {
   let h = `<div class="top"><div><h1>Cheques</h1><p class="mut">${L.fmtDate(t, true)}</p></div>${S.sub || S.off ? '' : `<button class="chip on" data-a="on">${ic('bell')}Turn on alerts</button>`}</div><div class="stack">`;
   if (S.bip && !installed()) h += note('info', 'home', `<b>Install the app on this phone</b><br>It opens full screen from your Home Screen.<button class="btn" data-a="install">Install</button>`);
   h += shortNotes();
-  if (!all.length) return h + `<div class="card empty"><h2>Scan your first cheque</h2><p>Point the camera at a cheque. The app reads the number, amount and date, and reminds you ${S.d.settings.days.length ? `from ${S.d.settings.days[0]} days before` : 'before it is due'}.</p><button class="btn" data-a="scan">${ic('scan')}Scan a cheque</button><button class="link" data-a="type" style="margin-top:8px">Type it instead</button></div></div>`;
+  if (!all.length) return h + `<div class="card empty"><h2>Scan your first cheque</h2><p>Point the camera at a cheque. The app reads the number, amount and date, and reminds you ${S.d.settings.days.length ? `from ${S.d.settings.days[0]} days before` : 'before it is due'}.</p><button class="btn" data-a="scan">${ic('scan')}Scan a cheque</button><button class="btn soft" data-a="photo" style="margin-top:10px">${ic('photo')}Choose a photo</button><button class="link" data-a="type" style="margin-top:8px">Type it instead</button></div></div>`;
   const hero = next[0];
   if (hero) h += `<button class="leaf" data-a="open" data-id="${hero.id}"><span class="t"><span>Next: due ${L.whenText(hero.due, t)}</span><span>${L.fmtDate(hero.due)}</span></span><span class="a n" style="display:block">${money(hero.amount)}</span><span class="p" style="display:block">${hero.dir === 'out' ? 'You pay ' + esc(hero.party) : hero.status === 'given' ? `${esc(hero.party)}, given to ${esc(hero.givenTo)}` : 'From ' + esc(hero.party)}</span><span class="m"><span class="n">${esc(hero.number)}</span><span>${esc(hero.dir === 'out' ? hero.accountName : hero.bank)}</span></span></button>`;
   h += `<div class="tot"><div class="card"><span class="sm mut">Coming in, 7 days</span><b class="n cin">${money(sum(cin))}</b><span class="sm mut">${cin.length} received</span></div><div class="card"><span class="sm mut">Going out, 7 days</span><b class="n cout">${money(sum(cout))}</b><span class="sm mut">${cout.length} of my own</span></div></div></div>`;
@@ -360,24 +361,25 @@ async function saveCheque(form, go, allowDuplicate) {
 }
 
 // ---------- scanner ----------
-let cam, scanRun = 0;
+let cam, scanRun = 0; document.body.insertAdjacentHTML('beforeend', '<input type="file" accept="image/*" id="homef" hidden>');
 const stopCam = () => { cam?.getTracks().forEach(t => t.stop()); cam = null; };
 const FILES = `<input type="file" accept="image/*" capture="environment" id="snap" hidden><input type="file" accept="image/*" id="pickf" hidden>`;
 async function openScan() {
   closeVoice();
   const run = ++scanRun; if (!scanBox.open) { scanBox.showModal(); move(scanBox, [{ transform: 'translateY(100%)' }, { transform: 'none' }], 380); }
   scanBox.innerHTML = `<div class="stop"><b>Scan a cheque</b><span style="display:flex;gap:10px"><button class="cls" data-a="torch" aria-label="Light" aria-pressed="false" hidden>${ic('light')}</button><button class="cls" data-a="endscan" aria-label="Close">${ic('x')}</button></span></div><video playsinline muted autoplay></video><div class="guide"></div><p class="say">Fit the whole cheque inside the frame</p>
-  <div class="sbot"><button class="side" data-a="pickf">Photos</button><button class="shut" data-a="shoot" aria-label="Take the photo" disabled></button><button class="side" data-a="typescan">Type it</button></div>${FILES}`;
+  <div class="sbot"><button class="side" data-a="pickf">${ic('photo')}Choose photo</button><button class="shut" data-a="shoot" aria-label="Take the photo" disabled></button><button class="side" data-a="typescan">${ic('pen')}Type it</button></div>${FILES}`;
   try {
     const st = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 3840 }, height: { ideal: 2160 } } });
     if (run !== scanRun || !scanBox.open) return st.getTracks().forEach(t => t.stop());
     stopCam(); cam = st; const v = scanBox.querySelector('video'); v.srcObject = st; await v.play().catch(() => {});
+    for (let i = 0; i < 30 && !v.videoWidth; i++) await new Promise(r => setTimeout(r, 150)); if (run !== scanRun || !scanBox.open) return; if (!v.videoWidth) { stopCam(); throw new Error('no picture'); }
     const b = scanBox.querySelector('.shut'); if (b) b.disabled = false;
     if (st.getVideoTracks()[0].getCapabilities?.().torch) scanBox.querySelector('[data-a=torch]').hidden = false;
-  } catch {
+  } catch (e) {
     if (run !== scanRun || !scanBox.open) return;
-    scanBox.querySelector('.guide').remove(); scanBox.querySelector('video').remove(); const b = scanBox.querySelector('.shut'); b.disabled = false; b.dataset.a = 'snap';
-    scanBox.querySelector('.say').textContent = 'Tap the round button to take the photo with your camera.';
+    scanBox.querySelector('.guide').remove(); scanBox.querySelector('video').remove(); 
+    const blocked = e?.name === 'NotAllowedError', none = e?.name === 'NotFoundError', say = scanBox.querySelector('.say'); say.className = 'nocam'; say.innerHTML = `<b>${blocked ? 'The camera is blocked for this app' : none ? 'No camera was found' : 'The camera did not open here'}</b><span>You can still take a photo with your phone camera, or choose one you already have.</span><button class="btn" data-a="snap">${ic('scan')}Take a photo</button><button class="btn soft" data-a="pickf">${ic('photo')}Choose a photo</button><button class="link" data-a="typescan">Type it instead</button>`; scanBox.querySelector('.sbot').remove();
   }
 }
 scanBox.addEventListener('cancel', e => { e.preventDefault(); endScan(); });
@@ -392,7 +394,7 @@ function shoot() { // keep only what is inside the frame, plus a small margin
 async function readFile(file) {
   const u = URL.createObjectURL(file), i = new Image(); i.src = u;
   try { await i.decode(); } catch { URL.revokeObjectURL(u); return toast('That picture could not be opened. Try another one.'); }
-  const k = Math.min(1, 2400 / Math.max(i.naturalWidth, i.naturalHeight)), c = document.createElement('canvas'); c.width = i.naturalWidth * k; c.height = i.naturalHeight * k; c.getContext('2d').drawImage(i, 0, 0, c.width, c.height); URL.revokeObjectURL(u); stopCam(); readCanvas(c);
+  const k = Math.min(1, 3200 / Math.max(i.naturalWidth, i.naturalHeight)), c = document.createElement('canvas'); c.width = i.naturalWidth * k; c.height = i.naturalHeight * k; c.getContext('2d').drawImage(i, 0, 0, c.width, c.height); URL.revokeObjectURL(u); stopCam(); showCrop(c);
 }
 const jpeg = (src, max, ql) => new Promise((ok, no) => { const k = Math.min(1, max / Math.max(src.width, src.height)), c = document.createElement('canvas'); c.width = Math.round(src.width * k); c.height = Math.round(src.height * k); const x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(src, 0, 0, c.width, c.height); c.toBlob(b => (b ? ok(b) : no(new Error('The photo could not be prepared.'))), 'image/jpeg', ql); });
 const b64 = blob => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result.slice(r.result.indexOf(',') + 1)); r.onerror = no; r.readAsDataURL(blob); });
@@ -402,7 +404,7 @@ async function getBrain(fresh) { if (brain && !fresh) return brain; try { brain 
 const drawerKey = async (bank, acc) => hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`cordo:${bank}:${acc}`)));
 const SURE = 0.97; // below this the box is marked for checking
 const scanTop = t => `<div class="stop"><b>${t}</b><button class="cls" data-a="endscan" aria-label="Close">${ic('x')}</button></div>`;
-async function readCanvas(c) {
+async function readCanvas(c, flat) {
   const run = ++scanRun; if (!scanBox.open) scanBox.showModal();
   scanBox.innerHTML = `${scanTop('Reading your cheque')}<img class="still" src="${c.toDataURL('image/jpeg', .7)}" alt="Your cheque"><div class="beam"></div><div class="read" role="status"><b>Reading number, date and amount</b><p style="opacity:.8;margin-top:4px">On this phone. The photo is not sent or saved.</p></div>`;
   let photo;
@@ -410,30 +412,79 @@ async function readCanvas(c) {
     photo = await jpeg(c, 1200, .72); S.pending = photo; const ai = await jpeg(c, 1800, .86); const [R, B] = await Promise.all([reader(), getBrain()]);
     await new Promise(r => setTimeout(r, 60)); // let the picture appear before the heavy work
     const k = Math.min(1, 2000 / c.width), w = Math.round(c.width * k), h = Math.round(c.height * k), x = Object.assign(document.createElement('canvas'), { width: w, height: h }).getContext('2d', { willReadFrequently: true }); x.imageSmoothingQuality = 'high'; x.drawImage(c, 0, 0, w, h);
-    const res = R.readCheque(x.getImageData(0, 0, w, h).data, w, h, B, today()); if (run !== scanRun) return;
+    const res = R.readCheque(x.getImageData(0, 0, w, h).data, w, h, B, today(), flat); if (run !== scanRun) return;
+    if (!flat && !res.micr?.bank) return showCrop(c); // the cheque was not straight in the frame: cut it out first
     const vx = Math.round(w * .46), z = Object.assign(document.createElement('canvas'), { width: w - vx, height: h }); z.getContext('2d').drawImage(x.canvas, -vx, 0);
-    const scan = { res, photo, ai, w, h, vx, url: z.toDataURL('image/jpeg', .85) }; // the date and amount are on the right side, so that part is shown large S.pending = null;
-    if (!res.known || (!res.amount.value && !res.date.value)) return showBoxes(scan); endScan(); await formFrom(scan);
+    const scan = { res, photo, ai, w, h, vx, url: z.toDataURL('image/jpeg', .85) }; // the date and amount are on the right side, so that part is shown large
+    S.pending = null; if (!res.known || !(res.amount.value && res.amount.p > .35) || !(res.date.value && res.date.p > .35)) return showBoxes(scan); endScan(); await formFrom(scan);
   } catch (e) {
     if (run !== scanRun) return; if (e.status === 401) { endScan(); return start(); } console.warn(e);
     scanBox.querySelector('.beam')?.remove(); const rd = scanBox.querySelector('.read'); if (rd) rd.innerHTML = `<p style="margin-bottom:14px">This photo could not be read. Try more light, or type it.</p><div class="row"><button class="btn soft" data-a="scan">Scan again</button><button class="btn" data-a="typescan">Type it</button></div>`;
   }
 }
-// show where the date and amount are; needed once for each bank
-function showBoxes(scan, keep) {
-  S.scan = scan; S.keepForm = keep || null; const b = scan.res.box, bank = L.BANKS[scan.res.micr?.bank], pc = (v, t) => (v / t * 100).toFixed(2) + '%';
-  if (!scanBox.open) scanBox.showModal();
-  scanBox.innerHTML = `${scanTop(bank ? esc(bank) : 'Show the boxes')}<div class="tch"><div class="pad" style="aspect-ratio:${scan.w - scan.vx}/${scan.h}"><img src="${scan.url}" alt="Your cheque">${['date', 'amount'].map(k => `<div class="bx ${k}" data-k="${k}" style="left:${pc(Math.max(0, b[k].x - scan.vx), scan.w - scan.vx)};top:${pc(b[k].y, scan.h)};width:${pc(b[k].w, scan.w - scan.vx)};height:${pc(b[k].h, scan.h)}"><b>${k === 'date' ? 'Date' : 'Amount'}</b><i></i></div>`).join('')}</div></div>
-  <div class="read" style="bottom:calc(24px + env(safe-area-inset-bottom))"><p style="margin-bottom:14px">${bank ? `Are the frames on the <b>date</b> and the <b>amount in figures</b>? If not, drag them there. CORDO remembers this for ${esc(bank)}.` : 'The bank line at the bottom could not be read, so frame the <b>date</b> and <b>amount</b> yourself, or scan again closer and flatter.'}</p><div class="row"><button class="btn soft" data-a="scan">Scan again</button><button class="btn" data-a="boxok">Read it</button></div></div>`;
+// ---------- cut the cheque out of a photo ----------
+const wait = ms => new Promise(r => setTimeout(r, ms)), lim = (v, a, b) => Math.max(a, Math.min(b, v));
+const step = (title, stage, foot) => { scanBox.innerHTML = `<div class="step"><div class="stp"><b>${title}</b><button class="cls" data-a="endscan" aria-label="Close">${ic('x')}</button></div><div class="stage"><div class="pad">${stage}</div></div><div class="foot">${foot}</div></div>`; };
+function fitPad(w, h) { const s = scanBox.querySelector('.stage'), p = s?.firstElementChild; if (!p) return; p.dataset.w = w; p.dataset.h = h; const cs = getComputedStyle(s), W = s.clientWidth - parseFloat(cs.paddingLeft) * 2, H = s.clientHeight - parseFloat(cs.paddingTop) * 2, k = Math.min(W / w, H / h); p.style.width = Math.floor(w * k) + 'px'; p.style.height = Math.floor(h * k) + 'px'; } // the whole picture always fits on the screen
+const refit = () => { const p = scanBox.querySelector('.stage>.pad'); if (!p) return; fitPad(+p.dataset.w, +p.dataset.h); S.crop && scanBox.querySelector('.cn') ? drawCrop() : drawBoxes(); };
+addEventListener('resize', refit);
+const turned = (c, n) => { const o = document.createElement('canvas'), odd = n % 2; o.width = odd ? c.height : c.width; o.height = odd ? c.width : c.height; const x = o.getContext('2d'); x.translate(o.width / 2, o.height / 2); x.rotate(n * Math.PI / 2); x.drawImage(c, -c.width / 2, -c.height / 2); return o; };
+const pixels = (c, w) => { const h = Math.round(c.height * w / c.width), x = Object.assign(document.createElement('canvas'), { width: w, height: h }).getContext('2d', { willReadFrequently: true }); x.imageSmoothingQuality = 'high'; x.drawImage(c, 0, 0, w, h); return [x.getImageData(0, 0, w, h).data, w, h]; };
+const plain = c => { const r = c.width / c.height; if (r > 1.7 && r < 2.7) return [[.02, .05], [.98, .05], [.98, .9], [.02, .9]]; const w = Math.min(.92, .8 * 2.05 / r), h = w * r / 2.05; return [[.5 - w / 2, .5 - h / 2], [.5 + w / 2, .5 - h / 2], [.5 + w / 2, .5 + h / 2], [.5 - w / 2, .5 + h / 2]]; };
+async function showCrop(c, again) {
+  const run = ++scanRun; if (!scanBox.open) scanBox.showModal(); const first = again ? c : null;
+  const paint = () => { step('Cut out the cheque', `<img src="${S.crop.c.toDataURL('image/jpeg', .8)}" alt="Your photo" draggable="false"><svg class="cut" preserveAspectRatio="none" viewBox="0 0 1 1"><path fill-rule="evenodd"/><polygon vector-effect="non-scaling-stroke"/></svg><div class="tags"></div>${[0, 1, 2, 3].map(i => `<i class="cn" data-i="${i}" role="slider" aria-label="Corner ${i + 1}"></i>`).join('')}<canvas class="lens" width="240" height="240" hidden></canvas>`, `<p class="msg" role="status"></p><div class="row three"><button class="btn soft" data-a="turn" aria-label="Turn the photo">${ic('turn')}Turn</button><button class="btn soft" data-a="pickf">${ic('photo')}Other</button><button class="btn" data-a="cropok">Read it</button></div>${FILES}`); fitPad(S.crop.c.width, S.crop.c.height); drawCrop(); };
+  const msg = t => { const m = scanBox.querySelector('.msg'); if (m) m.innerHTML = t; };
+  S.crop = { c, q: plain(c), found: [], at: -1, touched: false, run }; paint(); msg('Looking for the cheque…'); await wait(80);
+  try { const R = await reader();
+    for (const n of first ? [0] : [0, 1, 3, 2]) { if (run !== scanRun || S.crop.touched) return; const t = n ? turned(c, n) : c, f = R.findCheques(...pixels(t, 1000)); if (run !== scanRun || S.crop.touched) return;
+      if (f.length) { S.crop = { c: t, q: f[0].q, found: f, at: 0, touched: false, run }; if (n) paint(); else drawCrop(); msg(f.length > 1 ? `<b>${f.length} cheques found.</b> Tap the one you want, then <b>Read it</b>.` : 'Cheque found. If the lines are off, drag the corners.'); return; } await wait(30); }
+  } catch (e) { console.warn(e); }
+  if (run === scanRun) msg('Drag the four corners onto <b>one cheque</b>. Turn the photo if it is sideways.');
 }
+function drawCrop() {
+  const { q, found, at, c } = S.crop, P = q.map(p => p.map(v => v.toFixed(4)).join(' ')); scanBox.querySelector('.cut path').setAttribute('d', `M-1 -1H2V2H-1ZM${P.join('L')}Z`); scanBox.querySelector('.cut polygon').setAttribute('points', P.join(' '));
+  scanBox.querySelectorAll('.cn').forEach((e, i) => { e.style.left = lim(q[i][0], 0, 1) * 100 + '%'; e.style.top = lim(q[i][1], 0, 1) * 100 + '%'; });
+  scanBox.querySelector('.tags').innerHTML = found.length > 1 ? found.map((f, i) => { const m = [0, 1].map(k => lim(f.q.reduce((t, p) => t + p[k], 0) / 4, .08, .92) * 100); return `<button data-a="which" data-i="${i}" aria-pressed="${i === at}" style="left:${m[0]}%;top:${m[1]}%">${i + 1}</button>`; }).join('') : '';
+}
+function lens(x, y) { const l = scanBox.querySelector('.lens'); if (!l) return; if (x == null) { l.hidden = true; return; } const { c } = S.crop, p = l.parentNode.clientWidth, r = c.width / p * 22, g = l.getContext('2d'); l.hidden = false; l.style.left = x < .5 ? 'auto' : '6px'; l.style.right = x < .5 ? '6px' : 'auto'; l.style.top = y < .5 ? 'auto' : '6px'; l.style.bottom = y < .5 ? '6px' : 'auto'; g.fillStyle = '#16162a'; g.fillRect(0, 0, 240, 240); g.drawImage(c, x * c.width - r, y * c.height - r, 2 * r, 2 * r, 0, 0, 240, 240); g.strokeStyle = '#8b7cff'; g.lineWidth = 4; g.beginPath(); g.moveTo(120, 88); g.lineTo(120, 152); g.moveTo(88, 120); g.lineTo(152, 120); g.stroke(); }
+async function cropDone() {
+  const { c, q } = S.crop, n = q.map((p, i) => { const a = q[(i + 1) % 4], b = q[(i + 2) % 4]; return (a[0] - p[0]) * (b[1] - a[1]) - (a[1] - p[1]) * (b[0] - a[0]); }); let area = 0; q.forEach((p, i) => { const a = q[(i + 1) % 4]; area += p[0] * a[1] - a[0] * p[1]; });
+  if (n.some(v => v <= 0) || area / 2 < .01) return toast('Put the four corners on the four corners of one cheque.');
+  const R = await reader(), o = R.flatten(...pixels(c, c.width), q), f = Object.assign(document.createElement('canvas'), { width: o.w, height: o.h }); f.getContext('2d').putImageData(new ImageData(o.data, o.w, o.h), 0, 0); await readCanvas(f, true);
+}
+// ---------- show where the date and amount are ----------
+function showBoxes(scan, keep) {
+  S.scan = scan; S.keepForm = keep || null; S.crop = null; const bank = L.BANKS[scan.res.micr?.bank]; S.bx = Object.fromEntries(['date', 'amount'].map(k => [k, { ang: 0, ...scan.res.box[k] }]));
+  const V = { w: scan.w - scan.vx, h: scan.h }; for (const k in S.bx) { const b = S.bx[k]; if (!(b.x > scan.vx - b.w * .3 && b.y > 0 && b.x + b.w < scan.w * 1.05 && b.y < scan.h * .9)) Object.assign(b, { x: scan.vx + V.w * .42, y: V.h * (k === 'date' ? .15 : .37), w: V.w * .44, h: V.h * (k === 'date' ? .06 : .11), ang: 0 }); }
+  if (!scanBox.open) scanBox.showModal();
+  step(bank ? esc(bank) : 'Show the boxes', `<img src="${scan.url}" alt="Your cheque" draggable="false">${['date', 'amount'].map(k => `<div class="bx ${k}" data-k="${k}"><b>${k === 'date' ? 'Date' : 'Amount'}</b><i data-g="l"></i><i data-g="r"></i><i data-g="h"></i></div>`).join('')}`, `<p class="msg">Put <b>Date</b> on the date and <b>Amount</b> on the amount in numbers. Drag the middle to move, the <b>side dots</b> to stretch or tilt, the bottom dot for height.</p><div class="row"><button class="btn soft" data-a="scan">Scan again</button><button class="btn" data-a="boxok">Read it</button></div>`);
+  fitPad(V.w, V.h); drawBoxes();
+}
+function drawBoxes() { const s = S.scan, p = scanBox.querySelector('.pad'); if (!s || !p) return; const k = p.clientWidth / (s.w - s.vx); for (const e of p.querySelectorAll('.bx')) { const b = S.bx[e.dataset.k]; Object.assign(e.style, { left: (b.x - s.vx) * k + 'px', top: b.y * k + 'px', width: b.w * k + 'px', height: b.h * k + 'px', transform: `rotate(${b.ang}rad)` }); } }
 let grip = null;
-scanBox.addEventListener('pointerdown', e => { const b = e.target.closest('.bx'); if (!b) return; e.preventDefault(); const p = b.parentNode.getBoundingClientRect(), r = b.getBoundingClientRect(); grip = { b, p, size: e.target.tagName === 'I', x: e.clientX, y: e.clientY, l: r.left - p.left, t: r.top - p.top, w: r.width, h: r.height }; b.setPointerCapture(e.pointerId); });
-scanBox.addEventListener('pointermove', e => { if (!grip) return; const g = grip, dx = e.clientX - g.x, dy = e.clientY - g.y, cl = (v, a, b) => Math.max(a, Math.min(b, v)), st = g.b.style; if (g.size) { st.width = cl(g.w + dx, 34, g.p.width - g.l) / g.p.width * 100 + '%'; st.height = cl(g.h + dy, 16, g.p.height - g.t) / g.p.height * 100 + '%'; } else { st.left = cl(g.l + dx, 0, g.p.width - g.w) / g.p.width * 100 + '%'; st.top = cl(g.t + dy, 0, g.p.height - g.h) / g.p.height * 100 + '%'; } });
-for (const ev of ['pointerup', 'pointercancel']) scanBox.addEventListener(ev, () => { grip = null; });
+scanBox.addEventListener('pointerdown', e => {
+  const n = e.target.closest('.cn'), b = e.target.closest('.bx'); if (!n && !b) return; e.preventDefault(); const p = scanBox.querySelector('.pad'); (n || b).setPointerCapture(e.pointerId);
+  if (n) { const i = +n.dataset.i, q = S.crop.q[i]; S.crop.touched = true; grip = { i, x: e.clientX, y: e.clientY, sx: lim(q[0], 0, 1), sy: lim(q[1], 0, 1), W: p.clientWidth, H: p.clientHeight }; lens(grip.sx, grip.sy); }
+  else { const o = { ...S.bx[b.dataset.k] }; grip = { k: b.dataset.k, g: e.target.dataset.g, x: e.clientX, y: e.clientY, o, s: (S.scan.w - S.scan.vx) / p.clientWidth }; }
+});
+scanBox.addEventListener('pointermove', e => {
+  if (!grip) return; const g = grip, dx = e.clientX - g.x, dy = e.clientY - g.y;
+  if (g.i != null) { const x = lim(g.sx + dx / g.W, 0, 1), y = lim(g.sy + dy / g.H, 0, 1); S.crop.q = S.crop.q.map((p, i) => (i === g.i ? [x, y] : p)); drawCrop(); return lens(x, y); }
+  const { o, s } = g, b = S.bx[g.k], X = dx * s, Y = dy * s, c = Math.cos(o.ang), n = Math.sin(o.ang), Z = S.scan, min = (Z.w - Z.vx) * .1;
+  if (!g.g) { b.x = lim(o.x + X, Z.vx - o.w * .3, Z.w - o.w * .5); b.y = lim(o.y + Y, 0, Z.h - o.h); }
+  else if (g.g === 'h') b.h = lim(o.h - n * X + c * Y, Z.h * .025, Z.h * .4);
+  else { // the two side dots sit on the middle line of the box; moving one keeps the other in place
+    let l = [o.x - n * o.h / 2, o.y + c * o.h / 2], r = [l[0] + c * o.w, l[1] + n * o.w]; if (g.g === 'l') l = [l[0] + X, l[1] + Y]; else r = [r[0] + X, r[1] + Y];
+    const w = Math.hypot(r[0] - l[0], r[1] - l[1]), a = Math.atan2(r[1] - l[1], r[0] - l[0]); if (w < min || Math.abs(a) > .7) return; Object.assign(b, { w, ang: a, x: l[0] + Math.sin(a) * o.h / 2, y: l[1] - Math.cos(a) * o.h / 2 }); }
+  drawBoxes();
+});
+for (const ev of ['pointerup', 'pointercancel']) scanBox.addEventListener(ev, () => { if (grip?.i != null) lens(); grip = null; });
+for (const ev of ['gesturestart', 'dblclick']) scanBox.addEventListener(ev, e => e.preventDefault()); // no page zoom while placing the corners
 async function boxesDone() {
-  const scan = S.scan, R = await reader(), M = scan.res.micr, B = await getBrain(), hd = B.head?.v === R.VERSION ? B.head : null, box = {};
-  for (const el of scanBox.querySelectorAll('.bx')) { const f = k => parseFloat(el.style[k]) / 100; box[el.dataset.k] = { x: scan.vx + f('left') * (scan.w - scan.vx), y: f('top') * scan.h, w: f('width') * (scan.w - scan.vx), h: f('height') * scan.h, ang: M?.ang || 0 }; }
-  scan.res.box = box; scan.taught = !!M?.bank; for (const k of ['date', 'amount']) { scan.res[k] = R.readBox(scan.res.I, box[k], k, hd, today()); box[k] = scan.res[k].box; }
+  const scan = S.scan, R = await reader(), M = scan.res.micr, B = await getBrain(), hd = B.head?.v === R.VERSION ? B.head : null, box = structuredClone(S.bx);
+  scan.res.box = box; scan.taught = !!M?.bank && ['date', 'amount'].every(k => Math.abs(box[k].ang - M.ang) < .06); // a bent cheque is no good example for the next one
+  for (const k of ['date', 'amount']) { scan.res[k] = R.readBox(scan.res.I, box[k], k, hd, today(), true); if (scan.res[k].box.framed) box[k] = scan.res[k].box; }
   if (scan.taught) { const layout = { date: R.toLocal(M, box.date), amount: R.toLocal(M, box.amount) }; B.layouts[M.bank] = layout; store.set('cq_brain', B); api('brain', 'POST', { bank: M.bank, layout }).catch(() => {}); }
   endScan(); await formFrom(scan, S.keepForm);
 }
@@ -592,7 +643,8 @@ const A = {
   edit: e => { const c = byId(e.dataset.id); chequeForm({ id: c.id, dir: c.dir, values: c }); },
   del: e => busy(e, () => removeCheque(e.dataset.id)),
   voice: () => { voiceBox('Tap the microphone and speak.'); listen(); }, listen: () => listen(), hush: () => closeVoice(), saythis: e => obey([e.dataset.v]), vyes: () => obey(['yes']), vno: () => obey(['no']),
-  boxes: () => { const o = S.form; closeSheet(); showBoxes(o.scan, o); }, boxok: e => busy(e, boxesDone), askai: e => askAI(e),
+  boxes: () => { const o = S.form; closeSheet(); showBoxes(o.scan, o); }, boxok: e => busy(e, boxesDone), cropok: e => busy(e, cropDone), turn: () => showCrop(turned(S.crop.c, 1), true), which: e => { const i = +e.dataset.i; S.crop.touched = true; S.crop.at = i; S.crop.q = S.crop.found[i].q; drawCrop(); },
+  photo: () => $('#homef').click(), askai: e => askAI(e),
   dup: e => busy(e, () => saveCheque(sheet.querySelector('form'), e.dataset.go, true)),
   fill: e => { const i = sheet.querySelector(`[name=${e.dataset.n}]`); i.value = e.dataset.v; i.closest('.f')?.classList.remove('doubt'); },
   dayn: e => { const n = +e.dataset.n, d = S.d.settings.days; saveSettings({ days: d.includes(n) ? d.filter(x => x !== n) : [...d, n] }); },
@@ -624,7 +676,7 @@ document.addEventListener('input', e => {
   const f = e.target.closest('.f.doubt'); if (f) { f.classList.remove('doubt'); f.querySelector('em')?.remove(); }
 });
 document.addEventListener('change', e => {
-  if ((e.target.id === 'snap' || e.target.id === 'pickf') && e.target.files[0]) readFile(e.target.files[0]);
+  if (['snap', 'pickf', 'homef'].includes(e.target.id) && e.target.files[0]) { const f = e.target.files[0]; e.target.value = ''; readFile(f); }
   if (e.target.name === 'amount' || e.target.name === 'balance') { const c = L.parseMoney(e.target.value); if (c) e.target.value = money(c, false).slice(3); }
 });
 document.addEventListener('submit', e => {

@@ -89,12 +89,13 @@ export function parseMicr(s) { // 'C004521C7056D001A1000224455C' in the order Sr
   const tok = s.split(/[A-D]+/).filter(Boolean), out = { number: '', bank: '', branch: '', account: '' };
   for (let i = 0; i < tok.length; i++) { const c = tok[i].slice(0, 4); if (BANKS[c] && (tok[i].length === 4 || tok[i].length === 7) && i > 0 && tok[i - 1].length >= 5 && tok[i - 1].length <= 8) { out.number = tok[i - 1]; out.bank = c; const rest = tok[i].slice(4) || (tok[i + 1]?.length === 3 ? tok[i + 1] : ''); out.branch = rest; out.account = tok.slice(i + 1).filter(x => x !== rest || x.length > 3).sort((a, b) => b.length - a.length)[0] || ''; break; } }
   if (!out.bank) { const d = s.replace(/[A-D]/g, ''); if (BANKS[d.slice(6, 10)]) Object.assign(out, { number: d.slice(0, 6), bank: d.slice(6, 10), branch: d.slice(10, 13), account: d.slice(13) }); else if (tok[0]?.length === 6) out.number = tok[0]; }
+  if (!out.bank) { const m = /(\d{4})D(\d{3})A(\d{5,})?/.exec(s); if (m && BANKS[m[1]]) { const n = /(\d+)C+$/.exec(s.slice(0, m.index)); Object.assign(out, { number: n && n[1].length === 6 ? n[1] : '', bank: m[1], branch: m[2], account: m[3] || '' }); } }
   if (out.account.length < 5) out.account = ''; return out;
 }
-export function readMicr(I) {
-  const { ink, w, h } = I, y0 = Math.floor(h * .4), b = new Uint8Array(w * h); for (let i = y0 * w; i < w * h; i++) b[i] = ink[i] > .33 ? 1 : 0;
+export function readMicr(I, from = .4, tilt = 7) {
+  const { ink, w, h } = I, y0 = Math.floor(h * from), b = new Uint8Array(w * h); for (let i = y0 * w; i < w * h; i++) b[i] = ink[i] > .33 ? 1 : 0;
   const all = blobs(b, w, h, y0), cand = all.filter(c => c.h > w * .0075 && c.h < w * .03 && c.w > c.h * .12 && c.w < c.h * 1.15 && c.c > 12); let best = null; const rows = [];
-  for (let a = -7; a <= 7; a += .35) { const tn = Math.tan(a * Math.PI / 180), v = cand.map(c => ({ c, k: c.cy - c.cx * tn })).sort((p, q) => p.k - q.k); for (let i = 0, j = 0; i < v.length; i++) { while (v[i].k - v[j].k > w * .0055) j++; const g = v.slice(j, i + 1); if (g.length < 9) continue; const hs = g.map(q => q.c.h).sort((p, q) => p - q), m = hs[hs.length >> 1], ok = g.filter(q => Math.abs(q.c.h - m) < m * .22), sp = ok.reduce((t, q) => t + Math.abs(q.c.h - m), 0) / m; if (ok.length >= 9) rows.push({ s: ok.length - sp * 1.5 + (v[i].k / h) * 5, ok: ok.map(q => q.c), ch: m, a }); } }
+  for (let a = -tilt; a <= tilt; a += .35) { const tn = Math.tan(a * Math.PI / 180), v = cand.map(c => ({ c, k: c.cy - c.cx * tn })).sort((p, q) => p.k - q.k); for (let i = 0, j = 0; i < v.length; i++) { while (v[i].k - v[j].k > w * .0055) j++; const g = v.slice(j, i + 1); if (g.length < 9) continue; const hs = g.map(q => q.c.h).sort((p, q) => p - q), m = hs[hs.length >> 1], ok = g.filter(q => Math.abs(q.c.h - m) < m * .22), sp = ok.reduce((t, q) => t + Math.abs(q.c.h - m), 0) / m; if (ok.length >= 9) rows.push({ s: ok.length - sp * 1.5 + (v[i].k / h) * 5, ok: ok.map(q => q.c), ch: m, a }); } }
   rows.sort((p, q) => q.s - p.s); const tried = [];
   for (const r of rows) {
     if (tried.some(t => Math.abs(t.y - r.ok[0].cy) < r.ch && Math.abs(t.ch - r.ch) < 3)) continue; if (tried.length >= 4) break; tried.push({ y: r.ok[0].cy, ch: r.ch });
@@ -102,7 +103,7 @@ export function readMicr(I) {
     // follow the letters from neighbour to neighbour, so a bent cheque still gives one straight strip
     const full = c => Math.abs(c.h - r.ch) < r.ch * .25, line = [...r.ok].sort((a, b) => a.cx - b.cx), small = all.filter(c => c.h < r.ch * 1.4 && c.h > r.ch * .15 && c.w < r.ch * 1.6 && !line.includes(c));
     for (const dir of [1, -1]) for (;;) { const end = dir > 0 ? line[line.length - 1] : line[0], near = line.filter(full).sort((a, b) => dir * (b.cx - a.cx)).slice(0, 6), m = near.reduce((t, c) => t + c.cx, 0) / near.length, q = near.reduce((t, c) => t + c.cy, 0) / near.length; let xy2 = 0, xx2 = 0; for (const c of near) { xy2 += (c.cx - m) * (c.cy - q); xx2 += (c.cx - m) ** 2; } const sl = near.length > 2 ? xy2 / (xx2 || 1) : Math.tan(ang);
-      let nx = null; for (const c of small) { const g = dir * (c.cx - end.cx); if (g <= 0 || g > r.ch * 4.6 || line.includes(c) || Math.abs(c.cy - (q + sl * (c.cx - m))) > r.ch * .55) continue; if (!nx || g < nx.g) nx = { g, c }; } if (!nx || line.length > 90) break; dir > 0 ? line.push(nx.c) : line.unshift(nx.c); }
+      let nx = null; for (const c of small) { const g = dir * (c.cx - end.cx); if (g <= 0 || g > r.ch * 4.6 || line.includes(c) || Math.abs(c.cy - (q + sl * (c.cx - m))) > r.ch * (.5 + .09 * g / r.ch)) continue; if (!nx || g < nx.g) nx = { g, c }; } if (!nx || line.length > 90) break; dir > 0 ? line.push(nx.c) : line.unshift(nx.c); }
     const fl = line.filter(full), sig = r.ch * 5, F = x => { const X = Math.max(fl[0].cx, Math.min(fl[fl.length - 1].cx, x)); let w = 0, a = 0, b = 0, c2 = 0, d = 0; for (const c of fl) { const u = c.cx - X, e = Math.exp(-u * u / (2 * sig * sig)); w += e; a += e * u; b += e * c.cy; c2 += e * u * u; d += e * u * c.cy; } const det = w * c2 - a * a, sl = det > 1e-6 ? (w * d - a * b) / det : 0; return [(b - sl * a) / w + sl * (x - X), sl]; };
     const L = Math.min(...line.map(c => c.x0)), R = Math.max(...line.map(c => c.x1)), step = r.ch / 20, pad = 10, path = []; for (let x = L - pad * step; x < R + pad * step && path.length < 1500;) { const [y, sl] = F(x), n = Math.hypot(1, sl); path.push([x, y, -sl / n, 1 / n]); x += step / n; }
     const W = path.length, raw = new Float32Array(W * 32); for (let x = 0; x < W; x++) { const [X, Y, nx, ny] = path[x]; for (let y = 0; y < 32; y++) { const v = (y - 16) * step; raw[y * W + x] = step > 1.15 ? (at(I, X + nx * v - .25 * step, Y + ny * v - .25 * step) + at(I, X + nx * v + .25 * step, Y + ny * v - .25 * step) + at(I, X + nx * v - .25 * step, Y + ny * v + .25 * step) + at(I, X + nx * v + .25 * step, Y + ny * v + .25 * step)) / 4 : at(I, X + nx * v, Y + ny * v); } }
@@ -111,7 +112,7 @@ export function readMicr(I) {
     if (!best || good > best.good) { const al = align('micr', lp, ft.T, g.s), k = f.bank ? g.s.replace(/[A-D]/g, '#').indexOf(f.bank, Math.max(0, g.s.replace(/[A-D]/g, '#').indexOf(f.number) + f.number.length)) : 0, u = al && k >= 0 ? al.at[k] * 4 + 2 : pad;
       // exact size: average distance between neighbouring digits along the whole line (they are printed at a fixed pitch)
       const gaps = []; if (al) for (let i = 1; i < g.s.length; i++) if (/\d/.test(g.s[i]) && /\d/.test(g.s[i - 1])) gaps.push((al.at[i] - al.at[i - 1]) * 4); const md = [...gaps].sort((a, b) => a - b)[gaps.length >> 1], fine = gaps.filter(v => Math.abs(v - md) < md * .25), size = fine.length > 7 ? fine.reduce((a, b) => a + b, 0) / fine.length * step / 1.07 : r.ch;
-      best = { ...f, text: g.s, p: g.p, good, ang: Math.atan2(path[W - 1][1] - path[0][1], path[W - 1][0] - path[0][0]), ch: size > r.ch * .85 && size < r.ch * 1.8 ? size : r.ch, x: path[Math.min(W - 1, Math.round(u))][0], y: path[Math.min(W - 1, Math.round(u))][1], strip }; if (f.bank && g.p > .9) break; }
+      best = { ...f, text: g.s, p: g.p, good, ang: Math.atan2(path[W - 1][1] - path[0][1], path[W - 1][0] - path[0][0]), ch: size > r.ch * .85 && size < r.ch * 1.8 ? size : r.ch, x: path[Math.min(W - 1, Math.round(u))][0], y: path[Math.min(W - 1, Math.round(u))][1], strip, path }; if (f.bank && g.p > .9) break; }
   }
   return best && best.good > .5 ? best : null;
 }
@@ -123,7 +124,7 @@ export const toLocal = (M, r) => { const c = Math.cos(M.ang), s = Math.sin(M.ang
 const COMMON = { date: { x: 22.6, y: -22, w: 14.3, h: 2 }, amount: { x: 21.3, y: -14.6, w: 14.8, h: 3.8 } };
 export const LAYOUTS = { 7214: COMMON, 7083: COMMON };
 // first guess when the bank line cannot be read: usual places on a cheque that fills the frame
-export const guess = (w, h) => ({ date: { x: w * .66, y: h * .13, w: w * .29, h: h * .11, ang: 0 }, amount: { x: w * .66, y: h * .4, w: w * .29, h: h * .13, ang: 0 } });
+export const guess = (w, h, flat) => (flat ? { date: { x: w * .717, y: h * .155, w: w * .229, h: h * .058, ang: 0 }, amount: { x: w * .697, y: h * .37, w: w * .238, h: h * .11, ang: 0 } } : { date: { x: w * .66, y: h * .13, w: w * .29, h: h * .11, ang: 0 }, amount: { x: w * .66, y: h * .4, w: w * .29, h: h * .13, ang: 0 } });
 
 // moves a roughly placed frame onto the printed box near it (a tilted photo shifts it, and fingers are not exact)
 export function snap(I, r) {
@@ -165,8 +166,9 @@ export function amountOf(s) { // 's' = , . -   'e' = / =
   const n = +g.join(''); return n > 0 && n < 1e10 && !(g[0][0] === '0') ? n * 100 + cents : null;
 }
 export function dateOf(s, today) { const d = s.replace(/[se]/g, ''); if (d.length !== 8 && d.length !== 6) return ''; const y = d.length === 8 ? d.slice(4) : '20' + d.slice(4), r = `${y}-${d.slice(2, 4)}-${d.slice(0, 2)}`; return validDate(r) && r >= addDays(today, -200) && r <= addDays(today, 800) ? r : ''; }
-export function readBox(I, r0, kind, head, today) {
-  const r = snap(I, r0), strip = boxStrip(I, r, kind); if (!strip) return { value: null, p: 0, strip: null, box: r };
+export function readBox(I, r0, kind, head, today, byHand) {
+  let r = snap(I, r0); if (byHand && !r.framed && kind === 'amount') { const g = r.h * .35, c = Math.cos(r.ang), s = Math.sin(r.ang); r = { ...r, x: r.x - c * g, y: r.y - s * g, w: r.w + 2 * g }; } // a finger-placed frame may touch the first digit
+  const strip = boxStrip(I, r, kind); if (!strip) return { value: null, p: 0, strip: null, box: r };
   const cap = r.framed ? 1 : .9; // without the whole printed frame, part of the writing could be cut off: always ask the owner to check
   const looks = [strip, strip.zoom].map(q => { const ft = features('hand', q), lp = scores('hand', ft, head); return { T: ft.T, lp, top: beam('hand', lp, ft.T, kind === 'date' ? 12 : 60) }; }), sums = new Map(), raw = looks[0].top[0].s;
   if (kind === 'date') { // compare the writing with every real date in the allowed time, instead of guessing digit by digit
@@ -188,9 +190,30 @@ export function findBoxes(I, ang, head, today, M, want) { // M + want: only acce
   if (out.amount && out.date && Math.hypot(out.amount.box.x - out.date.box.x, out.amount.box.y - out.date.box.y) < 12) delete out.amount; return out;
 }
 
+// ---------- a photo with the desk, or more than one cheque ----------
+const SIZE = { l: -21.5, r: 39, t: -26, b: 4.6 }; // cheque edges, measured from the bank code in letter heights
+export function findCheques(rgba, w, h, max = 3) { // corners (0..1) of each cheque whose bank line can be read, biggest writing first
+  const I = toInk(rgba, w, h), found = [], bh = Math.min(h, Math.round(w * .55)), stepY = Math.round(bh * .5);
+  for (let y0 = 0; ; y0 += stepY) { const top = Math.max(0, Math.min(y0, h - bh)), J = { ink: I.ink.slice(top * w, (top + bh) * w), w, h: bh };
+    for (let n = 0; n < 2; n++) { const M = readMicr(J, 0, 24); if (!M || !M.bank || M.p < .15) break; for (const [x, y] of M.path) { const r = Math.ceil(M.ch * 1.1); for (let Y = Math.max(0, Math.round(y) - r); Y <= Math.min(bh - 1, Math.round(y) + r); Y++) for (let X = Math.max(0, Math.round(x) - 2); X <= Math.min(w - 1, Math.round(x) + 2); X++) J.ink[Y * w + X] = 0; } M.y += top; found.push(M); }
+    if (top + bh >= h) break; }
+  const out = []; for (const M of found.sort((a, b) => b.good - a.good)) { if (out.some(o => Math.hypot(o.M.x - M.x, o.M.y - M.y) < M.ch * 8) || out.length >= max) continue; const c = Math.cos(M.ang) * M.ch, s = Math.sin(M.ang) * M.ch, P = (x, y) => [(M.x + c * x - s * y) / w, (M.y + s * x + c * y) / h]; out.push({ M, number: M.number, bank: M.bank, q: [P(SIZE.l, SIZE.t), P(SIZE.r, SIZE.t), P(SIZE.r, SIZE.b), P(SIZE.l, SIZE.b)] }); }
+  out.sort((a, b) => a.M.y - b.M.y);
+  return out;
+}
+const PAD = { l: .02, r: .02, t: .06, b: .13 }; // a bent cheque bulges past its corners, so keep a little around them
+export function flatten(rgba, w, h, q, W = 2000) { // cuts out the four corners and makes them a straight rectangle
+  const d = (a, b) => Math.hypot((q[a][0] - q[b][0]) * w, (q[a][1] - q[b][1]) * h), ratio = Math.max(1.85, Math.min(2.4, (d(0, 1) + d(3, 2)) / (d(0, 3) + d(1, 2)))), PW = 1 + PAD.l + PAD.r, PH = 1 + PAD.t + PAD.b, H = Math.round(W / ratio * PH / PW);
+  const [[x0, y0], [x1, y1], [x2, y2], [x3, y3]] = q.map(p => [p[0] * w, p[1] * h]), dx1 = x1 - x2, dx2 = x3 - x2, sx = x0 - x1 + x2 - x3, dy1 = y1 - y2, dy2 = y3 - y2, sy = y0 - y1 + y2 - y3, det = dx1 * dy2 - dx2 * dy1, g = (sx * dy2 - dx2 * sy) / det, k = (dx1 * sy - sx * dy1) / det;
+  const a = x1 - x0 + g * x1, b = x3 - x0 + k * x3, e = y1 - y0 + g * y1, f = y3 - y0 + k * y3, o = new Uint8ClampedArray(W * H * 4), sub = d(0, 1) > W * 1.2 ? [-.25, .25] : [0], n = sub.length ** 2;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { let R = 0, G = 0, B = 0; for (const i of sub) for (const j of sub) { const u = (x + .5 + i) / W * PW - PAD.l, v = (y + .5 + j) / H * PH - PAD.t, z = g * u + k * v + 1, X = Math.max(0, Math.min(w - 1.001, (a * u + b * v + x0) / z - .5)), Y = Math.max(0, Math.min(h - 1.001, (e * u + f * v + y0) / z - .5)), X0 = X | 0, Y0 = Y | 0, s = X - X0, t = Y - Y0, p = (Y0 * w + X0) * 4, r = p + 4 * (X0 < w - 1), p2 = p + 4 * w * (Y0 < h - 1), r2 = p2 + (r - p), A = (1 - s) * (1 - t), C = s * (1 - t), D = (1 - s) * t, E = s * t; R += rgba[p] * A + rgba[r] * C + rgba[p2] * D + rgba[r2] * E; G += rgba[p + 1] * A + rgba[r + 1] * C + rgba[p2 + 1] * D + rgba[r2 + 1] * E; B += rgba[p + 2] * A + rgba[r + 2] * C + rgba[p2 + 2] * D + rgba[r2 + 2] * E; }
+    const m = (y * W + x) * 4; o[m] = R / n; o[m + 1] = G / n; o[m + 2] = B / n; o[m + 3] = 255; }
+  return { data: o, w: W, h: H };
+}
+
 // ---------- the whole cheque ----------
-export function readCheque(rgba, w, h, brain, today) { // brain {layouts, head}
-  const I = toInk(rgba, w, h), M = readMicr(I), lay = M?.bank && (brain?.layouts?.[M.bank] || LAYOUTS[M.bank]), near = M?.bank && COMMON, g = near ? { date: toWorld(M, near.date), amount: toWorld(M, near.amount) } : guess(w, h), head = brain?.head?.v === VERSION ? brain.head : null;
+export function readCheque(rgba, w, h, brain, today, flat) { // brain {layouts, head}
+  const I = toInk(rgba, w, h), M = readMicr(I), lay = M?.bank && (brain?.layouts?.[M.bank] || LAYOUTS[M.bank]), near = M?.bank && COMMON, g = near ? { date: toWorld(M, near.date), amount: toWorld(M, near.amount) } : guess(w, h, flat), head = brain?.head?.v === VERSION ? brain.head : null;
   const res = { I, micr: M, known: !!lay, box: { date: lay?.date ? toWorld(M, lay.date) : g.date, amount: lay?.amount ? toWorld(M, lay.amount) : g.amount } };
   for (const k of ['date', 'amount']) res[k] = readBox(I, res.box[k], k, head, today);
   if (!lay || res.date.p < .5 || res.amount.p < .5) { const f = findBoxes(I, M?.ang || 0, head, today, M?.bank ? M : null, lay || COMMON); for (const k of ['date', 'amount']) if (f[k] && (!lay || f[k].v.p > res[k].p + .15)) { res[k] = f[k].v; res.moved = !!lay; } }
