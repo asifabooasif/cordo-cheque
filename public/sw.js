@@ -1,5 +1,5 @@
 // CORDO Cheque :: sw.js  Opens the app instantly from the phone, updates it quietly, and shows the alerts.
-const V = 'cq-5', FILES = ['/', '/app.css', '/app.js', '/api.js', '/logic.js', '/voice.js', '/reader.js', '/models.js', '/manifest.webmanifest', '/icons/icon.svg', '/icons/icon-192.png'];
+const V = 'cq-6', FILES = ['/', '/app.css', '/app.js', '/api.js', '/logic.js', '/voice.js', '/reader.js', '/scan-worker.js', '/models.js', '/manifest.webmanifest', '/icons/icon.svg', '/icons/icon-192.png'];
 const get = () => Promise.all(FILES.map(async f => { const r = await fetch(new Request(f, { cache: 'no-cache' })); if (!r.ok) throw new Error(f); return [f, r]; }));
 self.addEventListener('install', e => e.waitUntil(caches.open(V).then(async c => { for (const [f, r] of await get()) await c.put(f, r); }).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(k => Promise.all(k.filter(x => x !== V).map(x => caches.delete(x)))).then(() => self.clients.claim())));

@@ -107,12 +107,11 @@ export function readMicr(I, from = .4, tilt = 7) {
     const fl = line.filter(full), sig = r.ch * 5, F = x => { const X = Math.max(fl[0].cx, Math.min(fl[fl.length - 1].cx, x)); let w = 0, a = 0, b = 0, c2 = 0, d = 0; for (const c of fl) { const u = c.cx - X, e = Math.exp(-u * u / (2 * sig * sig)); w += e; a += e * u; b += e * c.cy; c2 += e * u * u; d += e * u * c.cy; } const det = w * c2 - a * a, sl = det > 1e-6 ? (w * d - a * b) / det : 0; return [(b - sl * a) / w + sl * (x - X), sl]; };
     const L = Math.min(...line.map(c => c.x0)), R = Math.max(...line.map(c => c.x1)), step = r.ch / 20, pad = 10, path = []; for (let x = L - pad * step; x < R + pad * step && path.length < 1500;) { const [y, sl] = F(x), n = Math.hypot(1, sl); path.push([x, y, -sl / n, 1 / n]); x += step / n; }
     const W = path.length, raw = new Float32Array(W * 32); for (let x = 0; x < W; x++) { const [X, Y, nx, ny] = path[x]; for (let y = 0; y < 32; y++) { const v = (y - 16) * step; raw[y * W + x] = step > 1.15 ? (at(I, X + nx * v - .25 * step, Y + ny * v - .25 * step) + at(I, X + nx * v + .25 * step, Y + ny * v - .25 * step) + at(I, X + nx * v - .25 * step, Y + ny * v + .25 * step) + at(I, X + nx * v + .25 * step, Y + ny * v + .25 * step)) / 4 : at(I, X + nx * v, Y + ny * v); } }
-    const strip = { px: stretch(raw, .97), W }, ft = features('micr', strip), lp = scores('micr', ft), top = beam('micr', lp, ft.T, 12);
-    let g = top[0]; for (const q of top) if (parseMicr(q.s).bank) { g = q; break; } const f = parseMicr(g.s), good = (f.bank ? 2 : 0) + (f.number ? 1 : 0) + g.p;
+    const strip = { px: stretch(raw, .97), W }, d = decodeLine(strip), { lp } = d, ft = { T: d.T }, g = { s: d.text, p: d.p }, f = { number: d.number, bank: d.bank, branch: d.branch, account: d.account }, good = d.good;
     if (!best || good > best.good) { const al = align('micr', lp, ft.T, g.s), k = f.bank ? g.s.replace(/[A-D]/g, '#').indexOf(f.bank, Math.max(0, g.s.replace(/[A-D]/g, '#').indexOf(f.number) + f.number.length)) : 0, u = al && k >= 0 ? al.at[k] * 4 + 2 : pad;
       // exact size: average distance between neighbouring digits along the whole line (they are printed at a fixed pitch)
       const gaps = []; if (al) for (let i = 1; i < g.s.length; i++) if (/\d/.test(g.s[i]) && /\d/.test(g.s[i - 1])) gaps.push((al.at[i] - al.at[i - 1]) * 4); const md = [...gaps].sort((a, b) => a - b)[gaps.length >> 1], fine = gaps.filter(v => Math.abs(v - md) < md * .25), size = fine.length > 7 ? fine.reduce((a, b) => a + b, 0) / fine.length * step / 1.07 : r.ch;
-      best = { ...f, text: g.s, p: g.p, good, ang: Math.atan2(path[W - 1][1] - path[0][1], path[W - 1][0] - path[0][0]), ch: size > r.ch * .85 && size < r.ch * 1.8 ? size : r.ch, x: path[Math.min(W - 1, Math.round(u))][0], y: path[Math.min(W - 1, Math.round(u))][1], strip, path }; if (f.bank && g.p > .9) break; }
+      best = { ...f, text: g.s, p: g.p, good, ang: Math.atan2(path[W - 1][1] - path[0][1], path[W - 1][0] - path[0][0]), ch: size > r.ch * .85 && size < r.ch * 1.8 ? size : r.ch, x: path[Math.min(W - 1, Math.round(u))][0], y: path[Math.min(W - 1, Math.round(u))][1], strip, path }; if (f.bank && g.p > .9 && f.number) break; }
   }
   return best && best.good > .5 ? best : null;
 }
@@ -124,7 +123,7 @@ export const toLocal = (M, r) => { const c = Math.cos(M.ang), s = Math.sin(M.ang
 const COMMON = { date: { x: 22.6, y: -22, w: 14.3, h: 2 }, amount: { x: 21.3, y: -14.6, w: 14.8, h: 3.8 } };
 export const LAYOUTS = { 7214: COMMON, 7083: COMMON };
 // first guess when the bank line cannot be read: usual places on a cheque that fills the frame
-export const guess = (w, h, flat) => (flat ? { date: { x: w * .717, y: h * .155, w: w * .229, h: h * .058, ang: 0 }, amount: { x: w * .697, y: h * .37, w: w * .238, h: h * .11, ang: 0 } } : { date: { x: w * .66, y: h * .13, w: w * .29, h: h * .11, ang: 0 }, amount: { x: w * .66, y: h * .4, w: w * .29, h: h * .13, ang: 0 } });
+export const guess = (w, h, flat) => (flat ? { date: { x: w * 0.639, y: h * 0.286, w: w * 0.198, h: h * 0.049, ang: 0 }, amount: { x: w * 0.621, y: h * 0.464, w: w * 0.206, h: h * 0.091, ang: 0 } } : { date: { x: w * .66, y: h * .13, w: w * .29, h: h * .11, ang: 0 }, amount: { x: w * .66, y: h * .4, w: w * .29, h: h * .13, ang: 0 } });
 
 // moves a roughly placed frame onto the printed box near it (a tilted photo shifts it, and fingers are not exact)
 export function snap(I, r) {
@@ -190,34 +189,147 @@ export function findBoxes(I, ang, head, today, M, want) { // M + want: only acce
   if (out.amount && out.date && Math.hypot(out.amount.box.x - out.date.box.x, out.amount.box.y - out.date.box.y) < 12) delete out.amount; return out;
 }
 
-// ---------- a photo with the desk, or more than one cheque ----------
-const SIZE = { l: -21.5, r: 39, t: -26, b: 4.6 }; // cheque edges, measured from the bank code in letter heights
-export function findCheques(rgba, w, h, max = 3) { // corners (0..1) of each cheque whose bank line can be read, biggest writing first
-  const I = toInk(rgba, w, h), found = [], bh = Math.min(h, Math.round(w * .55)), stepY = Math.round(bh * .5);
-  for (let y0 = 0; ; y0 += stepY) { const top = Math.max(0, Math.min(y0, h - bh)), J = { ink: I.ink.slice(top * w, (top + bh) * w), w, h: bh };
-    for (let n = 0; n < 2; n++) { const M = readMicr(J, 0, 24); if (!M || !M.bank || M.p < .15) break; for (const [x, y] of M.path) { const r = Math.ceil(M.ch * 1.1); for (let Y = Math.max(0, Math.round(y) - r); Y <= Math.min(bh - 1, Math.round(y) + r); Y++) for (let X = Math.max(0, Math.round(x) - 2); X <= Math.min(w - 1, Math.round(x) + 2); X++) J.ink[Y * w + X] = 0; } M.y += top; found.push(M); }
-    if (top + bh >= h) break; }
-  const out = []; for (const M of found.sort((a, b) => b.good - a.good)) { if (out.some(o => Math.hypot(o.M.x - M.x, o.M.y - M.y) < M.ch * 8) || out.length >= max) continue; const c = Math.cos(M.ang) * M.ch, s = Math.sin(M.ang) * M.ch, P = (x, y) => [(M.x + c * x - s * y) / w, (M.y + s * x + c * y) / h]; out.push({ M, number: M.number, bank: M.bank, q: [P(SIZE.l, SIZE.t), P(SIZE.r, SIZE.t), P(SIZE.r, SIZE.b), P(SIZE.l, SIZE.b)] }); }
-  out.sort((a, b) => a.M.y - b.M.y);
+// ---------- find cheques in any photo: any side up, tilted, far away, more than one ----------
+const SIZE = { l: -21.5, r: 39, t: -25.5, b: 4.4 }; // cheque edges, measured from the bank code in letter heights
+const CODES = Object.keys(BANKS).map(String);
+const SHAPE = (() => { // the fixed order of a Sri Lankan bank line: C number C bank D branch A account C
+  const ok = new Map(); return t => { if (ok.has(t)) return ok.get(t); let v = false; const m = /^C(\d{0,6})(?:C(\d{0,4})(?:D(\d{0,3})(?:A(\d{0,14})(?:C(\d{0,3}))?)?)?)?$/.exec(t);
+    if (t === '') v = true; else if (m) { const [, n, b, r, c, e] = m; v = (b === undefined || (n.length === 6 && CODES.some(k => k.startsWith(b)))) && (r === undefined || b.length === 4) && (c === undefined || r.length === 3) && (e === undefined || c.length >= 6); }
+    if (ok.size > 60000) ok.clear(); ok.set(t, v); return v; }; })();
+export function shaped(lp, T, width = 24) { // best reading that obeys that order
+  const { classes, n } = model('micr'), B = n - 1; let cur = new Map([['', [0, -Infinity]]]);
+  for (let t = 0; t < T; t++) { const nx = new Map(), add = (s, i, v) => { let e = nx.get(s); if (!e) nx.set(s, (e = [-Infinity, -Infinity])); e[i] = ladd(e[i], v); };
+    for (const [s, [pb, pn]] of cur) { const all = ladd(pb, pn); add(s, 0, all + lp[t * n + B]); const last = s[s.length - 1];
+      for (let k = 0; k < B; k++) { const v = lp[t * n + k]; if (v < -16) continue; const c = classes[k]; if (c === last) { add(s, 1, pn + v); if (SHAPE(s + c)) add(s + c, 1, pb + v); } else if (SHAPE(s + c)) add(s + c, 1, all + v); } }
+    cur = new Map([...nx].map(([s, e]) => [s, e, ladd(e[0], e[1])]).sort((a, b) => b[2] - a[2]).slice(0, width).map(x => [x[0], x[1]])); }
+  const all = [...cur].map(([s, [a, b]]) => ({ s, l: ladd(a, b) })).filter(q => /^C\d{6}C\d{4}D\d{3}A\d{6}/.test(q.s)).sort((a, b) => b.l - a.l); return all;
+}
+export function decodeLine(strip) { // text, fields and how sure the number and the bank are
+  const ft = features('micr', strip), lp = scores('micr', ft), free = beam('micr', lp, ft.T, 10), sh = shaped(lp, ft.T), f0 = Math.log(free[0].p + 1e-300);
+  if (sh.length && f0 - sh[0].l < 9) { let sum = 0; const num = {}, bk = {}; for (const q of sh) { const v = Math.exp(q.l - sh[0].l); sum += v; num[q.s.slice(1, 7)] = (num[q.s.slice(1, 7)] || 0) + v; bk[q.s.slice(8, 12)] = (bk[q.s.slice(8, 12)] || 0) + v; }
+    const s = sh[0].s, m = /^C(\d{6})C(\d{4})D(\d{3})A(\d+)/.exec(s), trust = Math.exp(-Math.max(0, f0 - sh[0].l - 1.2) / 3); return { text: s, number: m[1], bank: m[2], branch: m[3], account: m[4], p: num[m[1]] / sum * trust, pb: bk[m[2]] / sum * trust, good: 3 + num[m[1]] / sum * trust, lp, T: ft.T }; }
+  let g = free[0]; for (const q of free) if (parseMicr(q.s).bank) { g = q; break; } const f = parseMicr(g.s); return { ...f, text: g.s, p: g.p, pb: g.p, good: (f.bank ? 2 : 0) + (f.number ? .6 : 0) + g.p * .5, lp, T: ft.T };
+}
+function shrink(I, W, H) { const o = new Float32Array(W * H), fx = I.w / W, fy = I.h / H; for (let y = 0; y < H; y++) { const a = Math.floor(y * fy), b = Math.max(a + 1, Math.min(I.h, Math.floor((y + 1) * fy))); for (let x = 0; x < W; x++) { const c = Math.floor(x * fx), d = Math.max(c + 1, Math.min(I.w, Math.floor((x + 1) * fx))); let t = 0; for (let Y = a; Y < b; Y++) for (let X = c; X < d; X++) t += I.ink[Y * I.w + X]; o[y * W + x] = t / ((b - a) * (d - c)); } } return { ink: o, w: W, h: H }; }
+function turnInk(I, deg) { const a = deg * Math.PI / 180, c = Math.cos(a), s = Math.sin(a), W = Math.ceil(Math.abs(c) * I.w + Math.abs(s) * I.h), H = Math.ceil(Math.abs(s) * I.w + Math.abs(c) * I.h); // (x,y) here -> photo
+  const ox = I.w / 2 - c * W / 2 + s * H / 2, oy = I.h / 2 - s * W / 2 - c * H / 2; if (!deg) return { ...I, back: (x, y) => [x, y], a: 0 }; const o = new Float32Array(W * H);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const X = ox + c * x - s * y, Y = oy + s * x + c * y; if (X < 0 || Y < 0 || X >= I.w - 1 || Y >= I.h - 1) continue; o[y * W + x] = at(I, X, Y); }
+  return { ink: o, w: W, h: H, a, back: (x, y) => [ox + c * x - s * y, oy + s * x + c * y] }; }
+function rowsIn(I, lo, hi, cut = .3) { // straight rows of equal-sized marks at a fixed pitch
+  const { ink, w, h } = I, b = new Uint8Array(w * h); for (let i = 0; i < b.length; i++) b[i] = ink[i] > cut ? 1 : 0; const all = blobs(b, w, h, 0), cand = all.filter(c => c.h >= lo && c.h <= hi && c.w > c.h * .1 && c.w < c.h * 1.2 && c.c > lo), rows = [];
+  for (let a = -16; a <= 16; a += .5) { const tn = Math.tan(a * Math.PI / 180), v = cand.map(c => ({ c, k: c.cy - c.cx * tn })).sort((p, q) => p.k - q.k);
+    for (let i = 0; i < v.length; i++) { const H = v[i].c.h, g = []; for (let j = i; j < v.length && v[j].k - v[i].k < H * .42; j++) if (Math.abs(v[j].c.h - H) < H * .24) g.push(v[j].c); if (g.length < 8) continue; g.sort((p, q) => p.cx - q.cx);
+      // keep the longest part without a big hole, and count neighbours that stand one letter apart
+      let st = 0, bs = 0, be = 0; for (let j = 1; j <= g.length; j++) if (j === g.length || g[j].cx - g[j - 1].cx > H * 6.5) { if (j - st > be - bs) { bs = st; be = j; } st = j; } const q = g.slice(bs, be); if (q.length < 8) continue;
+      let pit = 0; for (let j = 1; j < q.length; j++) { const d = (q[j].cx - q[j - 1].cx) / H; if (d > .78 && d < 1.42) pit++; } if (pit < 5) continue; rows.push({ s: q.length + pit * 1.5, ok: q, ch: H }); } }
+  rows.sort((p, q) => q.s - p.s); const out = []; for (const r of rows) { const m = r.ok[r.ok.length >> 1]; if (!out.some(t => Math.abs(t.ch - r.ch) < r.ch * .4 && t.ok.filter(c => r.ok.includes(c)).length > Math.min(t.ok.length, r.ok.length) * .5)) out.push(r); if (out.length >= 7) break; } return { all, rows: out };
+}
+function followRow(r, all) { // letter by letter, so a bent cheque still gives one line; returns a smooth curve through the letters
+  const n = r.ok.length, mx = r.ok.reduce((t, c) => t + c.cx, 0) / n, my = r.ok.reduce((t, c) => t + c.cy, 0) / n; let xy = 0, xx = 0; for (const c of r.ok) { xy += (c.cx - mx) * (c.cy - my); xx += (c.cx - mx) ** 2; } const base = xy / (xx || 1), hs = r.ok.map(c => c.h).sort((a, b) => a - b), ch = hs[hs.length >> 1];
+  const full = c => Math.abs(c.h - ch) < ch * .3, line = [...r.ok], small = all.filter(c => c.h < ch * 1.45 && c.h > ch * .15 && c.w < ch * 1.6 && !line.includes(c));
+  for (const dir of [1, -1]) for (;;) { const end = dir > 0 ? line[line.length - 1] : line[0], near = line.filter(full).sort((a, b) => dir * (b.cx - a.cx)).slice(0, 6), m = near.reduce((t, c) => t + c.cx, 0) / near.length, q = near.reduce((t, c) => t + c.cy, 0) / near.length; let xy2 = 0, xx2 = 0; for (const c of near) { xy2 += (c.cx - m) * (c.cy - q); xx2 += (c.cx - m) ** 2; } const sl = near.length > 2 ? xy2 / (xx2 || 1) : base;
+    let nx = null; for (const c of small) { const g = dir * (c.cx - end.cx); if (g <= 0 || g > ch * 4.6 || line.includes(c) || Math.abs(c.cy - (q + sl * (c.cx - m))) > ch * (.5 + .09 * g / ch)) continue; if (!nx || g < nx.g) nx = { g, c }; } if (!nx || line.length > 70) break; dir > 0 ? line.push(nx.c) : line.unshift(nx.c); }
+  const fl = line.filter(full); if (fl.length < 6) return null; const sig = ch * 5, fit = (x, get) => { const X = Math.max(fl[0].cx, Math.min(fl[fl.length - 1].cx, x)); let w = 0, a = 0, b = 0, c2 = 0, d = 0; for (const c of fl) { const u = c.cx - X, e = Math.exp(-u * u / (2 * sig * sig)), v = get(c); w += e; a += e * u; b += e * v; c2 += e * u * u; d += e * u * v; } const det = w * c2 - a * a, sl = det > 1e-6 ? (w * d - a * b) / det : 0; return [(b - sl * a) / w + sl * (x - X), sl]; };
+  const x0 = Math.min(...line.map(c => c.x0)), x1 = Math.max(...line.map(c => c.x1)), hh = fl.map(c => c.h), hm = hh.reduce((a, b) => a + b, 0) / hh.length; let a = 0, b = 0; const cx = fl.reduce((t, c) => t + c.cx, 0) / fl.length; for (const c of fl) { a += (c.cx - cx) * (c.h - hm); b += (c.cx - cx) ** 2; } const grow = Math.max(-.012, Math.min(.012, a / (b || 1))); // letters get smaller towards the far end
+  return { y: x => fit(x, c => c.cy), size: x => Math.max(ch * .6, Math.min(ch * 1.6, hm + grow * (Math.max(x0, Math.min(x1, x)) - cx))), x0, x1, ch };
+}
+export function locate(rgba, w, h, max = 3, quick = false) { // -> [{number, bank, p, q: 4 corners 0..1}] upright corners: top left, top right, bottom right, bottom left
+  const I = toInk(rgba, w, h), big = Math.max(w, h), found = [], seen = [];
+  const near = (P, ch) => found.some(M => M.path.some(([x, y]) => Math.hypot(x - P[0], y - P[1]) < ch * 1.5));
+  for (const [S, cut] of quick ? [[Math.min(big, 1200), .3]] : [[Math.min(big, 1300), .3], [Math.min(big, 2300), .3], [Math.min(big, 2300), .19]]) {
+    if (found.some(M => M.good > 3.5)) break; if (seen.some(v => Math.abs(v[0] - S) < 200 && v[1] === cut)) continue; seen.push([S, cut]); const k = S / big, J = k < .97 ? shrink(I, Math.round(w * k), Math.round(h * k)) : I, z = I.w / J.w, list = [];
+    for (const deg of [0, 90, 30, 60, 120, 150]) { const T = turnInk(J, deg), { all, rows } = rowsIn(T, 5.2, S * .03, cut); for (const r of rows) list.push({ r, all, T }); }
+    list.sort((a, b) => b.r.s - a.r.s); let reads = 0;
+    for (const { r, all, T } of list) { if (reads >= (quick ? 7 : 14)) break; const mid = r.ok[r.ok.length >> 1], c0 = T.back(mid.cx, mid.cy).map(v => v * z); if (near(c0, r.ch * z)) continue; const F = followRow(r, all); if (!F || F.x1 - F.x0 < F.ch * 14) continue; reads++;
+      const path = [], len = []; for (let x = F.x0 - F.ch * .5; x < F.x1 + F.ch * .5 && path.length < 1400;) { const [y, sl] = F.y(x), n = Math.hypot(1, sl), sz = F.size(x), st = sz / 20, p = T.back(x, y).map(v => v * z), e = T.back(x - sl / n, y + 1 / n).map(v => v * z); path.push([p[0], p[1], (e[0] - p[0]) / z, (e[1] - p[1]) / z, st * z]); len.push(st); x += st / n; }
+      const cut = flip => { const W = path.length, raw = new Float32Array(W * 32); for (let x = 0; x < W; x++) { const [X, Y, nx, ny, st] = path[flip ? W - 1 - x : x], g = flip ? -1 : 1, tx = ny, ty = -nx; for (let y = 0; y < 32; y++) { const v = (y - 16) * st * g; let t = 0; if (st > 1.15) { for (const i of [-.25, .25]) for (const j of [-.25, .25]) t += at(I, X + nx * (v + i * st) + tx * j * st, Y + ny * (v + i * st) + ty * j * st); t /= 4; } else t = at(I, X + nx * v, Y + ny * v); raw[y * W + x] = t; } } return { px: stretch(raw, .97), W }; };
+      const A = [false, true].map(f => { const strip = cut(f), d = decodeLine(strip); return { ...d, flip: f, strip }; }).sort((a, b) => b.good - a.good)[0]; if (!A.bank || A.p < .02) continue;
+      found.push({ ...A, path: A.flip ? [...path].reverse().map(([x, y, a, b, s]) => [x, y, -a, -b, s]) : path }); if (found.length >= max || (quick && A.good > 3.6)) break; }
+  }
+  const out = []; for (const M of found.sort((a, b) => b.good - a.good)) { let q = corners(M); if (q && !quick) q = edges(rgba, w, h, q.map(p => [p[0] / w, p[1] / h])).map(p => [p[0] * w, p[1] * h]); if (!q || out.some(o => o.number === M.number && M.number)) continue; out.push({ number: M.number, bank: M.bank, branch: M.branch, account: M.account, text: M.text, p: M.ch < 12.5 ? Math.min(.9, M.p) : M.p, pb: M.pb, good: M.good, at: M.at, ch: M.ch, line: [M.path[0], M.path[M.path.length - 1]].map(p => [p[0] / w, p[1] / h]), q: q.map(p => [p[0] / w, p[1] / h]) }); }
   return out;
 }
-const PAD = { l: .02, r: .02, t: .06, b: .13 }; // a bent cheque bulges past its corners, so keep a little around them
-export function flatten(rgba, w, h, q, W = 2000) { // cuts out the four corners and makes them a straight rectangle
+function corners(M) { // where the edges of the cheque must be, from the place and size of every letter
+  const al = align('micr', M.lp, M.T, M.text); if (!al) return null; const flat = M.text, k0 = flat.replace(/[A-D]/g, '#').indexOf(M.bank, M.number ? flat.indexOf(M.number) + 6 : 0); if (k0 < 0) return null; const at0 = i => M.path[Math.max(0, Math.min(M.path.length - 1, Math.round(al.at[i] * 4 + 2)))], dg = i => /\d/.test(flat[i] || ''), S = [0]; for (let i = 1; i < M.path.length; i++) S.push(S[i - 1] + Math.hypot(M.path[i][0] - M.path[i - 1][0], M.path[i][1] - M.path[i - 1][1])); const pos = i => S[Math.max(0, Math.min(S.length - 1, Math.round(al.at[i] * 4 + 2)))];
+  // digits inside one group stand at a fixed distance; between the groups the printers leave different gaps
+  let gaps = []; for (let i = 1; i < flat.length; i++) if (dg(i) && dg(i - 1)) gaps.push([(pos(i) + pos(i - 1)) / 2, pos(i) - pos(i - 1)]); if (gaps.length < 7) return null; const md = gaps.map(g => g[1]).sort((x, y) => x - y)[gaps.length >> 1]; gaps = gaps.filter(g => Math.abs(g[1] - md) < md * .3); const ms = gaps.reduce((t, g) => t + g[0], 0) / gaps.length, mp = gaps.reduce((t, g) => t + g[1], 0) / gaps.length; let n1 = 0, n2 = 0; for (const [x, y] of gaps) { n1 += (x - ms) * (y - mp); n2 += (x - ms) ** 2; } const p1 = n1 / (n2 * 1.35 + 1e-6), pit = x => Math.max(mp * .6, Math.min(mp * 1.6, mp + p1 * (x - ms))) / 1.07;
+  const s0 = pos(k0), pts = []; for (let i = 0; i < flat.length; i++) if (dg(i)) { const s1 = pos(i); let u = 0; for (let j = 0; j < 16; j++) u += (s1 - s0) / 16 / pit(s0 + (s1 - s0) * (j + .5) / 16); pts.push([u, at0(i)]); }
+  if (pts.length < 8) return null; // straight fit with foreshortening: position(u) = (P0 + u D) / (1 + u g)
+  let bestG = 0, bestE = Infinity, B = null; for (let g = -.012; g <= .0121; g += .001) { let n = 0, a = 0, a2 = 0; const s = [0, 0], t = [0, 0]; for (const [u, p] of pts) { const c = 1 / (1 + u * g), d = u * c; n += c * c; a += c * d; a2 += d * d; for (const i of [0, 1]) { s[i] += c * p[i]; t[i] += d * p[i]; } } const det = n * a2 - a * a; if (Math.abs(det) < 1e-9) continue; const P = [0, 1].map(i => (a2 * s[i] - a * t[i]) / det), D = [0, 1].map(i => (n * t[i] - a * s[i]) / det); let e = 0; for (const [u, p] of pts) e += ((P[0] + u * D[0]) / (1 + u * g) - p[0]) ** 2 + ((P[1] + u * D[1]) / (1 + u * g) - p[1]) ** 2; e = e / pts.length / (D[0] ** 2 + D[1] ** 2) + (g / .006) ** 2 * .012; if (e < bestE) { bestE = e; bestG = g; B = { P, D }; } }
+  const { P, D } = B, g = bestG, L = Math.hypot(...D), up = [D[1], -D[0]], pt = (u, v) => { const c = 1 + u * g; return [(P[0] + u * D[0] - v * up[0]) / c, (P[1] + u * D[1] - v * up[1]) / c]; };
+  M.ch = L; M.at = [P, [P[0] + D[0], P[1] + D[1]]]; return [pt(SIZE.l, SIZE.t), pt(SIZE.r, SIZE.t), pt(SIZE.r, SIZE.b), pt(SIZE.l, SIZE.b)];
+}
+function grid(q, w, h) { // square (u, v) -> photo, and back
+  const [[x0, y0], [x1, y1], [x2, y2], [x3, y3]] = q.map(p => [p[0] * w, p[1] * h]), dx1 = x1 - x2, dx2 = x3 - x2, sx = x0 - x1 + x2 - x3, dy1 = y1 - y2, dy2 = y3 - y2, sy = y0 - y1 + y2 - y3, det = dx1 * dy2 - dx2 * dy1, g = (sx * dy2 - dx2 * sy) / det, k = (dx1 * sy - sx * dy1) / det, a = x1 - x0 + g * x1, b = x3 - x0 + k * x3, e = y1 - y0 + g * y1, f = y3 - y0 + k * y3;
+  return { to: (u, v) => { const z = g * u + k * v + 1; return [(a * u + b * v + x0) / z, (e * u + f * v + y0) / z]; }, back: (X, Y) => { const A = a - g * X, B = b - k * X, C = e - g * Y, D = f - k * Y, d = A * D - B * C, U = X - x0, V = Y - y0; return [(U * D - B * V) / d, (A * V - U * C) / d]; } };
+}
+function edges(rgba, w, h, q) { // move each side onto the real edge of the paper, if one is clearly there
+  const G = grid(q, w, h), W = 460, H = 230, mu = .24, mv = .22, L = new Float32Array(W * H * 3).fill(-1);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { let n = 0, r = 0, g = 0, b = 0; for (const i of [.25, .75]) for (const j of [.25, .75]) { const [X, Y] = G.to((x + i) / W * (1 + 2 * mu) - mu, (y + j) / H * (1 + 2 * mv) - mv), xi = X | 0, yi = Y | 0; if (X < 0 || Y < 0 || xi >= w || yi >= h) continue; const p = (yi * w + xi) * 4; r += rgba[p]; g += rgba[p + 1]; b += rgba[p + 2]; n++; } if (n > 2) { const o = (y * W + x) * 3; L[o] = r / n; L[o + 1] = g / n; L[o + 2] = b / n; } }
+  const px = (x, y, c) => L[(y * W + x) * 3 + c], jump = (x, y, dx, dy) => { let t = 0; for (let c = 0; c < 3; c++) { let a = 0, b = 0; for (const k of [1, 2, 3]) { const X = x + dx * k, Y = y + dy * k, U = x - dx * k, V = y - dy * k; if (X < 0 || Y < 0 || X >= W || Y >= H || U < 0 || V < 0 || U >= W || V >= H) return 0; const m = px(X, Y, c), n = px(U, V, c); if (m < 0 || n < 0) return 0; a += m; b += n; } t += Math.abs(a - b) / 3; } return Math.min(60, t / 3); };
+  const X0 = mu / (1 + 2 * mu) * W, X1 = (1 + mu) / (1 + 2 * mu) * W, Y0 = mv / (1 + 2 * mv) * H, Y1 = (1 + mv) / (1 + 2 * mv) * H, Jy = new Float32Array(W * H), Jx = new Float32Array(W * H); for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { Jy[y * W + x] = jump(x, y, 0, 1); Jx[y * W + x] = jump(x, y, 1, 0); }
+  const best = (hor, at0, lo, hi, lo2 = lo, hi2 = hi) => { let top = null; const A = hor ? X0 : Y0, B = hor ? X1 : Y1, N = 48; for (let a = lo; a <= hi; a += 1) for (let b = Math.max(lo2, a - 48); b <= Math.min(hi2, a + 40); b += 1) { let t = 0; for (let i = 0; i < N; i++) { const f = (i + .5) / N, m = Math.round(at0 + a + (b - a) * f), k = Math.round(A + (B - A) * f); if (m < 0 || m >= (hor ? H : W)) continue; t += hor ? Jy[m * W + k] : Jx[k * W + m]; } t = t / N - (Math.abs(a) + Math.abs(b)) * .045 - Math.abs(a - b) * .035; if (!top || t > top.t) top = { t, a, b }; } return top && top.t > 6 ? [at0 + top.a, at0 + top.b] : [at0, at0]; };
+  const T = best(true, Y0, -30, 26, -44, 26), B = best(true, Y1, -10, 14, -44, 16), Lf = best(false, X0, -44, 44), R = best(false, X1, -44, 60), ln = (hor, [a, b]) => (hor ? [[X0, a], [X1, b]] : [[a, Y0], [b, Y1]]), meet = (p, r) => { const [[x1, y1], [x2, y2]] = p, [[x3, y3], [x4, y4]] = r, d = (x1 - x2) * (y3 - y4) - (y1 - y2) * (x3 - x4), m = x1 * y2 - y1 * x2, n = x3 * y4 - y3 * x4; return [(m * (x3 - x4) - (x1 - x2) * n) / d, (m * (y3 - y4) - (y1 - y2) * n) / d]; };
+  const t = ln(true, T), b = ln(true, B), l = ln(false, Lf), r = ln(false, R); return [meet(t, l), meet(t, r), meet(b, r), meet(b, l)].map(([x, y]) => { const [X, Y] = G.to(x / W * (1 + 2 * mu) - mu, y / H * (1 + 2 * mv) - mv); return [X / w, Y / h]; });
+}
+
+const PAD = { l: .04, r: .16, t: .27, b: .13 }; // a bent cheque bulges past its corners, so keep a little around them
+export function flatten(rgba, w, h, q, W = 2300) { // cuts out the four corners and makes them a straight rectangle
   const d = (a, b) => Math.hypot((q[a][0] - q[b][0]) * w, (q[a][1] - q[b][1]) * h), ratio = Math.max(1.85, Math.min(2.4, (d(0, 1) + d(3, 2)) / (d(0, 3) + d(1, 2)))), PW = 1 + PAD.l + PAD.r, PH = 1 + PAD.t + PAD.b, H = Math.round(W / ratio * PH / PW);
   const [[x0, y0], [x1, y1], [x2, y2], [x3, y3]] = q.map(p => [p[0] * w, p[1] * h]), dx1 = x1 - x2, dx2 = x3 - x2, sx = x0 - x1 + x2 - x3, dy1 = y1 - y2, dy2 = y3 - y2, sy = y0 - y1 + y2 - y3, det = dx1 * dy2 - dx2 * dy1, g = (sx * dy2 - dx2 * sy) / det, k = (dx1 * sy - sx * dy1) / det;
   const a = x1 - x0 + g * x1, b = x3 - x0 + k * x3, e = y1 - y0 + g * y1, f = y3 - y0 + k * y3, o = new Uint8ClampedArray(W * H * 4), sub = d(0, 1) > W * 1.2 ? [-.25, .25] : [0], n = sub.length ** 2;
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { let R = 0, G = 0, B = 0; for (const i of sub) for (const j of sub) { const u = (x + .5 + i) / W * PW - PAD.l, v = (y + .5 + j) / H * PH - PAD.t, z = g * u + k * v + 1, X = Math.max(0, Math.min(w - 1.001, (a * u + b * v + x0) / z - .5)), Y = Math.max(0, Math.min(h - 1.001, (e * u + f * v + y0) / z - .5)), X0 = X | 0, Y0 = Y | 0, s = X - X0, t = Y - Y0, p = (Y0 * w + X0) * 4, r = p + 4 * (X0 < w - 1), p2 = p + 4 * w * (Y0 < h - 1), r2 = p2 + (r - p), A = (1 - s) * (1 - t), C = s * (1 - t), D = (1 - s) * t, E = s * t; R += rgba[p] * A + rgba[r] * C + rgba[p2] * D + rgba[r2] * E; G += rgba[p + 1] * A + rgba[r + 1] * C + rgba[p2 + 1] * D + rgba[r2 + 1] * E; B += rgba[p + 2] * A + rgba[r + 2] * C + rgba[p2 + 2] * D + rgba[r2 + 2] * E; }
     const m = (y * W + x) * 4; o[m] = R / n; o[m + 1] = G / n; o[m + 2] = B / n; o[m + 3] = 255; }
-  return { data: o, w: W, h: H };
+  const back = grid(q, w, h).back; return { data: o, w: W, h: H, to: (X, Y) => { const [u, v] = back(X, Y); return [(u + PAD.l) / PW * W, (v + PAD.t) / PH * H]; } };
+}
+
+// ---------- the row of 8 printed date squares, the same on every bank's cheque ----------
+export function findDate(I, M, head, today) { // looks on the right side above the bank line, also tilted
+  const k = 15 / M.ch, W = Math.round(I.w * k), H = Math.round(I.h * k); if (W < 300 || W > 2600) return null; const J = shrink(I, W, H), hor = new Float32Array(W * H), ver = new Float32Array(W * H), one = v => Math.min(1, Math.max(0, (v - .014) / .045)); // faint and strong lines count the same
+  for (let y = 4; y < H - 4; y++) for (let x = 4; x < W - 4; x++) { const i = y * W + x, v = J.ink[i]; hor[i] = one(v - Math.max(J.ink[i - 3 * W], J.ink[i + 3 * W])); ver[i] = one(v - Math.max(J.ink[i - 3], J.ink[i + 3])); }
+  const A = new Float32Array(W * H), B = new Float32Array(W * H); for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) { const i = y * W + x; A[i] = Math.max(hor[i], hor[i - W], hor[i + W]); B[i] = Math.max(ver[i], ver[i - 1], ver[i + 1]); }
+  const c0 = Math.cos(M.ang), s0 = Math.sin(M.ang), cx = (M.x + (c0 * 30 + s0 * 21.5) * M.ch) * k, cy = (M.y + (s0 * 30 - c0 * 21.5) * M.ch) * k; // middle of the usual place
+  const shape = (a, w, h) => { const c = Math.cos(a), s = Math.sin(a), off = (u, v) => Math.round(s * u * w + c * v * h) * W + Math.round(c * u * w - s * v * h), T = [], U = [], V = [], N = [], Q = [-.38, -.19, 0, .19, .38]; for (let i = 0; i < 24; i++) { const u = (i + .5) / 24 - .5; T.push(off(u, -.5)); U.push(off(u, .5)); } for (let i = 0; i <= 8; i++) V.push(Q.map(q => off(i / 8 - .5, q))); for (let i = 0; i < 8; i++) for (const q of [-.3, 0, .3]) N.push(off((i + .5) / 8 - .5, q)); const O = [off(-.56, -.5), off(-.56, .5), off(.56, -.5), off(.56, .5), off(-.59, -.5), off(-.59, .5), off(.59, -.5), off(.59, .5)]; return { a, w, h, T, U, V, N, O, rx: w * .62 + 4, ry: Math.abs(s) * w * .62 + h }; };
+  const score = (S, x, y) => { x = Math.round(x); y = Math.round(y); if (x < S.rx || y < S.ry * .3 || x > W - S.rx || y > H - S.ry) return 0; const o = y * W + x, L = W * H, g = (F, i) => { const j = o + i; return j < 0 || j >= L ? 0 : F[j]; }; let t = 0, b = 0; for (let i = 1; i < 24; i += 4) { t += g(A, S.T[i]); b += g(A, S.U[i]); } if (t < 1.8 && b < 1.8) return 0; t = 0; b = 0; for (const i of S.T) t += g(A, i); for (const i of S.U) b += g(A, i); t /= 24; b /= 24; const hi = Math.max(t, b), lo = Math.min(t, b); if (hi < .45) return 0; let v = 0, bad = 0; for (const q of S.V) { let n = 0; for (const i of q) n += g(B, i); n /= 5; v += n; if (n < .5) bad++; } v /= 9; let m = 0; for (const i of S.N) m += g(B, i); m /= S.N.length; let e = 0; for (const i of S.O) e += g(A, i); return hi * .3 + lo * .5 + v * 1.1 - bad * .07 - m * .5 - e / 8 * .35; };
+  const list = [], shapes = []; for (const w of [178, 192, 207, 223, 240, 259, 279]) for (let d = -24; d <= 14; d += 2) shapes.push(shape(M.ang + d * Math.PI / 180, w, w / 7.2));
+  for (let x = cx - 180; x <= cx + 200; x += 3) for (let y = cy - 190; y <= cy + 80; y += 2) { let b = null; for (const S of shapes) { const v = score(S, x, y); if (v > .55 && (!b || v > b.v)) b = { v, x, y, a: S.a, w: S.w, h: S.h }; } if (b) list.push(b); }
+  list.sort((p, q) => q.v - p.v); const top = []; for (const c of list) { if (top.length >= 5) break; if (!top.some(t => Math.abs(t.x - c.x) < 14 && Math.abs(t.y - c.y) < 9)) top.push(c); }
+  let best = null; for (const t of top) { let b = t; for (const f of [2, 1]) for (let n = 0; n < 2; n++) { const o = b; for (const da of [-f * .008, 0, f * .008]) for (const dw of [-f * 3, 0, f * 3]) for (const dh of [-f, 0, f]) { const S = shape(o.a + da, o.w + dw, o.h + dh); for (const dx of [-f, 0, f]) for (const dy of [-f, 0, f]) { const v = score(S, o.x + dx, o.y + dy); if (v > b.v) b = { x: o.x + dx, y: o.y + dy, a: S.a, w: S.w, h: S.h, v }; } } }
+    const { x, y, a, w, h, v } = b, c = Math.cos(a), s = Math.sin(a), box = { x: (x - c * w / 2 + s * h / 2) / k, y: (y - s * w / 2 - c * h / 2) / k, w: w / k, h: h / k, ang: a, v, framed: v > 1.1 }, r = readBox(I, box, 'date', head, today), z = (r.value ? r.p * .5 : 0) + v; if (!best || z > best.z) best = { ...box, z, read: r, maps: { A, B, W, H, k } }; if (r.value && r.p > .9 && v > 1) break; }
+  return best;
+}
+
+// the amount box stands under the date squares; its printed frame is used when there is one
+export function findAmount(I, M, D, head, today) {
+  const { A, B, W, H, k } = D.maps, w0 = D.w * k, h0 = D.h * k, a0 = (D.ang + M.ang) / 2, c = Math.cos(D.ang), s = Math.sin(D.ang), g = (F, x, y) => { x = Math.round(x); y = Math.round(y); return x < 0 || y < 0 || x >= W || y >= H ? 0 : F[y * W + x]; };
+  const box = (u, v, w, h, a) => { const x = D.x * k + c * u * w0 - s * v * h0, y = D.y * k + s * u * w0 + c * v * h0; return { x, y, w: w * w0, h: h * h0, ang: a }; }, sc = b => { const C = Math.cos(b.ang), S = Math.sin(b.ang), P = (F, u, v) => g(F, b.x + C * u * b.w - S * v * b.h, b.y + S * u * b.w + C * v * b.h); const q = [0, 0, 0, 0]; for (let i = 0; i < 20; i++) { const f = (i + .5) / 20; q[0] += P(A, f, 0); q[1] += P(A, f, 1); if (i % 2) { q[2] += P(B, 0, f) * 2; q[3] += P(B, 1, f) * 2; } } return (q[0] + q[1] + q[2] + q[3]) / 80 + Math.min(q[2], q[3]) / 20 + Math.min(q[0], q[1]) / 40; };
+  let best = null; for (let da = -8; da <= 8; da += 2) for (let w = .94; w < 1.24; w += .05) for (let h = 1.25; h < 2.25; h += .16) for (let u = -.2; u <= .12; u += .02) for (let v = 2.4; v <= 5.2; v += .14) { const b = box(u, v, w, h, a0 + da * Math.PI / 180), z = sc(b); if (!best || z > best.z) best = { ...b, z }; }
+  const ok = best && best.z > 1.5; if (ok) { for (const f of [2, 1]) for (const dx of [-f, 0, f]) for (const dy of [-f, 0, f]) for (const dw of [-f, 0, f]) for (const dh of [-f, 0, f]) { const b = { ...best, x: best.x + dx, y: best.y + dy, w: best.w + dw, h: best.h + dh }, z = sc(b); if (z > best.z) best = { ...b, z }; } }
+  const b = ok ? best : box(-.091, 3.75, 1.035, 1.9, a0), r = { x: b.x / k, y: b.y / k, w: b.w / k, h: b.h / k, ang: b.ang }; return { ...r, z: best?.z || 0, read: readBox(I, r, 'amount', head, today, !ok) };
 }
 
 // ---------- the whole cheque ----------
-export function readCheque(rgba, w, h, brain, today, flat) { // brain {layouts, head}
-  const I = toInk(rgba, w, h), M = readMicr(I), lay = M?.bank && (brain?.layouts?.[M.bank] || LAYOUTS[M.bank]), near = M?.bank && COMMON, g = near ? { date: toWorld(M, near.date), amount: toWorld(M, near.amount) } : guess(w, h, flat), head = brain?.head?.v === VERSION ? brain.head : null;
+export function onFlat(F, o) { // the bank line found in the photo, expressed on the flat picture
+  if (!F?.at) return null; const [a, b] = F.at.map(p => o.to(...p)), ch = Math.hypot(b[0] - a[0], b[1] - a[1]); return { number: F.number, bank: F.bank, branch: F.branch, account: F.account, text: F.text, p: F.p, pb: F.pb, good: F.good, ang: Math.atan2(b[1] - a[1], b[0] - a[0]), ch, x: a[0], y: a[1] };
+}
+export function readCheque(rgba, w, h, brain, today, flat, seen) { // brain {layouts, head}
+  const I = toInk(rgba, w, h); let M = readMicr(I); if (seen) { if (!M?.bank || M.bank !== seen.bank) M = seen; else { const same = M.number === seen.number, best = seen.p >= M.p ? seen : M; M = { ...M, number: best.number || M.number, branch: best.branch, account: best.account, p: same ? Math.max(M.p, seen.p) : Math.min(.9, best.p) }; } }
+  const lay = M?.bank && (brain?.layouts?.[M.bank] || LAYOUTS[M.bank]), near = M?.bank && COMMON, g = near ? { date: toWorld(M, near.date), amount: toWorld(M, near.amount) } : guess(w, h, flat), head = brain?.head?.v === VERSION ? brain.head : null;
   const res = { I, micr: M, known: !!lay, box: { date: lay?.date ? toWorld(M, lay.date) : g.date, amount: lay?.amount ? toWorld(M, lay.amount) : g.amount } };
   for (const k of ['date', 'amount']) res[k] = readBox(I, res.box[k], k, head, today);
   if (!lay || res.date.p < .5 || res.amount.p < .5) { const f = findBoxes(I, M?.ang || 0, head, today, M?.bank ? M : null, lay || COMMON); for (const k of ['date', 'amount']) if (f[k] && (!lay || f[k].v.p > res[k].p + .15)) { res[k] = f[k].v; res.moved = !!lay; } }
-  for (const k of ['date', 'amount']) if (res[k].box) res.box[k] = res[k].box; return res;
+  if (flat && M?.bank && !(res.date.p > .9 && res.amount.p > .85 && lay)) { const D = findDate(I, M, head, today); if (D && (D.v > 1.1 || D.read.p > .5)) { // the date squares were found: trust them more than the usual places
+    if (D.read.value && (D.read.p > res.date.p || !lay)) res.date = D.read; else if (!(res.date.p > .5)) res.date = D.read; const Q = findAmount(I, M, D, head, today); if (Q.read.p > res.amount.p + .05 || !lay) res.amount = Q.read; if (!res.amount.box) res.amount.box = Q; res.found = true; if (Math.abs(D.ang - M.ang) < .06) res.moved = true; } }
+  for (const k of ['date', 'amount']) if (res[k].box) res.box[k] = res[k].box;
+  if (flat && !res.found && Math.abs(M?.ang || 0) > .1) { const z = guess(w, h, true); for (const k of ['date', 'amount']) if (res[k].p < .5) res.box[k] = z[k]; } return res;
+}
+
+// one job for the scan screen: find the cheques in a photo, or read one of them
+export function scanJob(j) {
+  if (j.op === 'find') return locate(j.data, j.w, j.h, j.max || 3, !!j.quick);
+  const side = (q, a, b) => Math.hypot((q[a][0] - q[b][0]) * j.w, (q[a][1] - q[b][1]) * j.h), one = (q, F) => { const o = flatten(j.data, j.w, j.h, q), M = onFlat(F, o), res = readCheque(o.data, o.w, o.h, j.brain, j.today, true, M); if (res.micr) delete res.micr.path; delete res.box.date?.maps; return { flat: { data: o.data, w: o.w, h: o.h }, res }; };
+  let q = j.q; if (j.found) return one(q, j.found); if (side(q, 0, 1) < side(q, 1, 2)) q = [...q.slice(1), q[0]]; // corners placed by hand: the cheque may stand on its side or upside down
+  const a = one(q); if (a.res.micr?.bank) return a; const b = one([q[2], q[3], q[0], q[1]]); return b.res.micr?.bank ? b : a;
 }
 
 // ---------- learning from corrections ----------

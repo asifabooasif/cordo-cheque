@@ -111,10 +111,12 @@ export function parseMoney(v) {
 // ---------- banks (clearing codes printed at the bottom of a cheque) ----------
 export const BANKS = {
   7010: 'Bank of Ceylon', 7038: 'Standard Chartered Bank', 7047: 'Citibank', 7056: 'Commercial Bank', 7074: 'Habib Bank',
-  7083: 'Hatton National Bank', 7092: 'HSBC', 7108: 'Indian Bank', 7117: 'Indian Overseas Bank', 7135: "People's Bank",
+  7083: 'Hatton National Bank', 7092: 'HSBC', 7108: 'Indian Bank', 7117: 'Indian Overseas Bank', 7135: "People's Bank", 7144: 'State Bank of India',
   7162: 'Nations Trust Bank', 7205: 'Deutsche Bank', 7214: 'NDB Bank', 7269: 'MCB Bank', 7278: 'Sampath Bank', 7287: 'Seylan Bank',
   7296: 'Public Bank', 7302: 'Union Bank', 7311: 'Pan Asia Bank', 7384: 'ICICI Bank', 7454: 'DFCC Bank', 7463: 'Amana Bank',
-  7719: 'National Savings Bank', 7755: 'Regional Development Bank',
+  7472: 'Axis Bank', 7481: 'Cargills Bank',
+  7719: 'National Savings Bank', 7728: 'Sanasa Development Bank', 7737: 'HDFC Bank', 7755: 'Regional Development Bank', 7764: 'State Mortgage & Investment Bank',
+  7746: 'CDB Finance', 7773: 'LB Finance', 7782: 'Senkadagala Finance', 7807: 'Commercial Leasing & Finance', 7816: 'Vallibel Finance', 7825: 'Central Finance', 7834: 'Kanrich Finance', 7852: 'Alliance Finance', 7861: 'LOLC Finance', 7870: 'Commercial Credit & Finance', 7898: 'Merchant Bank of Sri Lanka', 7913: 'Mercantile Investments', 7922: "People's Leasing & Finance", 8004: 'Central Bank of Sri Lanka',
 };
 const digits = v => String(v ?? '').replace(/\D/g, '');
 const clip = (v, n) => (typeof v === 'string' || typeof v === 'number' ? String(v).replace(/[\u0000-\u001f]+/g, ' ').trim().slice(0, n) : '');
