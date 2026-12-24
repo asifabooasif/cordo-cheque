@@ -79,7 +79,7 @@ export function findCheques(t, cheques, today, date) {
 }
 
 const STAT = [[/ (?:cleared?|clears|passed|realised|realized|cashed|has gone through) /, 'cleared'], [/ (?:returned?|bounced?|dishonou?red|came back) /, 'returned'], [/ (?:deposit(?:ed)?|banked) /, 'deposited'], [/ (?:settled?|paid (?:in|by) cash) /, 'settled'], [/ (?:cancel(?:led|ed)?|void) /, 'cancelled'], [/ (?:back in (?:my )?hand|in my hand|back to issued) /, 'hand']];
-const bankIn = t => { const w = t.replace(/\bhnb\b/, 'hatton national bank').replace(/\bboc\b/, 'bank of ceylon').replace(/\bcomm?ercial\b/, 'commercial bank').replace(/\bpeoples?\b/, 'peoples bank').replace(/\bntb\b/, 'nations trust bank').replace(/\bnsb\b/, 'national savings bank'); return Object.values(BANKS).filter(b => { const k = plain(b.replace("'", '')).replace(/ bank /g, ' ').trim(); return k && w.includes(` ${k} `); }).sort((a, b) => b.length - a.length)[0] || ''; };
+export const bankIn = t => { const w = t.replace(/\bhnb\b/, 'hatton national bank').replace(/\bboc\b/, 'bank of ceylon').replace(/\bcomm?ercial\b/, 'commercial bank').replace(/\bpeoples?\b/, 'peoples bank').replace(/\bntb\b/, 'nations trust bank').replace(/\bnsb\b/, 'national savings bank'); return Object.values(BANKS).filter(b => { const k = plain(b.replace("'", '')).replace(/ bank /g, ' ').trim(); return k && w.includes(` ${k} `); }).sort((a, b) => b.length - a.length)[0] || ''; };
 
 // pieces of a cheque said in one sentence: "from City Shoe Shop 125 thousand due 5 January number 4521 bank Sampath"
 export function chequeWords(t, ctx) {
