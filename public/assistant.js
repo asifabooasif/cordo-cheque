@@ -42,7 +42,7 @@ export const GUIDE = [
   ['search find look cheque', 'Open Cheques and type a number, a name or an amount in the search box. Or ask me: open cheque 4521.'],
   ['voice talk speak microphone mic listen hear you conversation', 'Tap the microphone once and talk normally. I answer, then I listen again. Say stop when you are finished. Tap me while I am talking to interrupt.'],
   ['shop manager lanka shoe link see balance owes connect summary', 'Tap Shop at the top of the home screen. You can see what the shop still has to pay you, its bank money, its cheques and a 30 day forecast. It is view only. You can ask me too: what does the shop owe me, or is the shop short of money.'],
-  ['shop pin lock locked forgot change', 'The shop has its own PIN. It locks after 10 minutes. To change it, tap Forgot PIN, and use your app password.'],
+  ['shop pin lock locked forgot change', 'The shop opens without a PIN. If you want one, open Shop, Overview, and tap Add a PIN at the bottom. You can change or remove it there with your app password.'],
   ['shop missing match differ compare add recorded', 'In Shop, open To me. It compares the shop\'s cheques with yours, and shows the ones you have not recorded or that do not match. You can add them with one tap.'],
   ['pin lock fingerprint face unlock forgot secure security', 'Open Alerts, then Security. Turn on Lock this app to use a PIN, and your fingerprint or face. Turn it off there if you do not want it. If you forget the PIN, tap Forgot PIN and sign in with your password.'],
   ['lost stolen phone sign out other device', 'On another phone, open Alerts, then Security, and tap Sign out next to the lost phone. It loses the cheques and the alerts at once. Then change your password.'],
