@@ -83,6 +83,13 @@ async function keep(env, col, rows, run, me, quiet, now) { // save one page, and
   await env.DB.batch(jobs);
 }
 
+/** Is there nothing to do for the shop this minute? Unsure means no. m: the saved values, news: unsent news waiting. */
+export function shopQuiet(m, now, s, news) {
+  const st = m.shop, me = m.shop_me, clock = localNow(now); if (!st?.at || st.full || now - (st.err ? st.tried || 0 : st.at) >= EVERY - 30000 || (clock.time >= '02:30' && clock.time < '04:00')) return false;
+  if (!me) return true; if (!!me.hide !== !!s.hideAmounts) return false; const late = mins(clock.time) - mins([...s.times, ...s.dueTimes].sort()[0] || '13:00');
+  return !(late >= 0 && late < 180 && m.shop_day !== clock.date) && !(news && clock.time >= '07:00' && clock.time <= '21:30');
+}
+
 /** One small step of keeping up with the shop: a page of the first full read, or whatever changed since last time. */
 export async function shopStep(env, now, force) {
   const k = shopKey(env); if (!k) return null; let s = (await get(env, 'shop')) || {};

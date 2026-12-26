@@ -3,7 +3,7 @@ import { cleanCheque, cleanSettings, DEFAULT_SETTINGS, NEXT, firstStatus, STATUS
 import { newVapid, sendPush, allowedEndpoint } from './push.js';
 import { askGemini } from './scan.js';
 import { canAssist, hear, understand } from './assist.js';
-import { SHOP_SCHEMA, shopStep, shopData, shopNames, saveMe, shopAlerts, tidyShop } from './shop.js';
+import { SHOP_SCHEMA, shopStep, shopQuiet, shopData, shopNames, saveMe, shopAlerts, tidyShop } from './shop.js';
 
 import { checkEntry, goodPhone } from '../public/book.js';
 import { low } from '../public/shop.js';
@@ -122,7 +122,17 @@ const payload = (env, a, origin, badge) => JSON.stringify({
 });
 const openCheques = env => all(env, `SELECT ${COLS} ${FROM} WHERE c.deleted=0 AND c.muted=0 AND c.status IN ('hand','given','deposited','issued')`);
 
+/** Most minutes have nothing to do. One trip to the database finds that out, and marks the clock as running. Any doubt means the full work. */
+async function quiet(env, ms) {
+  const now = localNow(ms); if (now.time === '03:00') return false;
+  const [meta, runs, wait] = (await env.DB.batch([q(env, `SELECT k, v FROM meta WHERE k IN ('schema','origin','settings','shop','shop_me','shop_day')`), q(env, 'SELECT slot FROM runs WHERE slot>=?', now.date),
+    q(env, `SELECT EXISTS(SELECT 1 FROM outbox WHERE state='wait' AND next_at<=?1) OR EXISTS(SELECT 1 FROM todos WHERE done=0 AND sent=0 AND date||' '||time<=?2) AS busy, EXISTS(SELECT 1 FROM shop_news WHERE sent=0) AS news`, ms, `${now.date} ${now.time}`), setMeta(env, 'beat', ms)])).map(r => r.results);
+  const m = Object.fromEntries(meta.map(x => [x.k, x.k === 'schema' ? x.v : JSON.parse(x.v)])); if (m.schema !== VERSION || !m.origin || wait[0].busy) return false;
+  const s = cleanSettings(m.settings || DEFAULT_SETTINGS), done = new Set(runs.map(r => r.slot)); if ([...s.times, ...s.dueTimes].some(t => { const late = mins(now.time) - mins(t); return late >= 0 && late <= 360 && !done.has(`${now.date} ${t}`); })) return false;
+  return !env.SHOP_KEY || shopQuiet(m, ms, s, wait[0].news);
+}
 export async function tick(env, ms) {
+  try { if (await quiet(env, ms)) return; } catch {} // a new database, for example
   await init(env);
   const now = localNow(ms), origin = await getMeta(env, 'origin');
   await setMeta(env, 'beat', ms).run();
