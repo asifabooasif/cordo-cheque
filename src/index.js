@@ -199,17 +199,18 @@ async function api(req, env) {
   if (p === 'shop' || p.startsWith('shop/')) {
     const pin = await getMeta(env, 'shop_pin'), HEX = /^[0-9a-f]{64}$/, LONG = 10 * 60000, letIn = () => q(env, 'INSERT INTO shop_open (sid, until) VALUES (?1,?2) ON CONFLICT(sid) DO UPDATE SET until=?2', sid, Date.now() + LONG);
     if (p === 'shop/lock' && M === 'POST') { await q(env, 'DELETE FROM shop_open WHERE sid=?', sid).run(); return json({ ok: true }); }
-    if (p === 'shop/pin' && M === 'POST') { // the first PIN needs nothing more; a new one needs the app password
+    if (p === 'shop/pin' && M === 'POST') { // a shop PIN is optional; changing one needs the app password
       const b = await body(); if (!HEX.test(b.key) || !/^[0-9a-f]{32}$/.test(b.salt)) throw new Bad('Please try again.');
       if (pin) { const h = await sha(String(b.pass || '')); await guard(req, env, () => (same(h, owner.hash) ? '' : 'That password is not right.')); }
       await env.DB.batch([setMeta(env, 'shop_pin', { salt: b.salt, hash: await sha(b.key) }), q(env, 'DELETE FROM shop_open'), letIn()]); return json({ ok: true });
     }
     if (p === 'shop/open' && M === 'POST') { const h = await sha(String((await body()).key || '')); await guard(req, env, () => (pin && same(h, pin.hash) ? '' : 'That PIN is not right.')); await letIn().run(); return json({ ok: true }); }
     const until = await q(env, 'SELECT until FROM shop_open WHERE sid=?', sid).first('until');
-    if (!pin || !until || until < Date.now()) return json({ locked: true, first: !pin, salt: pin?.salt || '', error: 'The shop is locked.' }, 423);
-    if (until < Date.now() + LONG - 60000) await letIn().run();
+    if (pin && (!until || until < Date.now())) return json({ locked: true, salt: pin.salt, error: 'The shop is locked.' }, 423); // only when the owner chose a shop PIN
+    if (p === 'shop/pin' && M === 'DELETE') { const h = await sha(String((await body()).pass || '')); await guard(req, env, () => (same(h, owner.hash) ? '' : 'That password is not right.')); await env.DB.batch([q(env, `DELETE FROM meta WHERE k='shop_pin'`), q(env, 'DELETE FROM shop_open')]); return json({ ok: true }); }
+    if (pin && until < Date.now() + LONG - 60000) await letIn().run();
     if (p === 'shop/sync' && M === 'POST') { if (!env.SHOP_KEY) throw new Bad('The shop section is coming soon.', 409); const s = await shopStep(env, Date.now(), true); return json({ ok: !!s.ok, busy: !!s.full, got: s.full?.got || s.n || 0, err: s.err || '', at: s.at || 0 }); }
-    if (p === 'shop' && M === 'GET') { if (!env.SHOP_KEY) return json({ off: true }); return new Response(await shopData(env), { headers: { 'Content-Type': 'application/json', ...HEAD } }); }
+    if (p === 'shop' && M === 'GET') { if (!env.SHOP_KEY) return json({ off: true }); return new Response(`{"pin":${!!pin},` + (await shopData(env)).slice(1), { headers: { 'Content-Type': 'application/json', ...HEAD } }); }
     if (p === 'shop/names' && M === 'GET') return json({ names: await shopNames(env) });
     if (p === 'shop/me' && M === 'PUT') return json({ me: await saveMe(env, await body()) });
     throw new Bad('Not found.', 404);
