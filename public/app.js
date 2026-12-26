@@ -159,11 +159,12 @@ async function alertsOff() {
 const kind = c => (c.dir === 'out' ? 'out' : c.status === 'given' ? 'giv' : 'in');
 const late = c => L.isOpen(c) && L.bankDay(c.due, S.d.settings.holidays) < today();
 function row(c) {
-  const open = L.isOpen(c) && !c.wait, k = c.status === 'returned' || late(c) ? 'bad' : open || c.wait ? kind(c) : 'off';
+  const open = L.isOpen(c) && !c.wait, hold = open && shop.onHold(c), k = hold ? 'giv' : c.status === 'returned' || late(c) ? 'bad' : open || c.wait ? kind(c) : 'off';
   const who = c.dir === 'out' ? 'To ' + c.party : c.party;
   const sub = c.wait ? 'Waiting for internet' : !open ? L.STATUS[c.status].label : c.status === 'given' ? 'Gave to ' + c.givenTo : c.dir === 'out' ? c.accountName : c.status === 'deposited' ? 'Deposited' : c.bank || 'In my hand';
-  const h = `<button class="it" data-a="open" data-id="${c.id}"><span class="dt ${k}"><b class="n">${+c.due.slice(8)}</b>${L.fmtDate(c.due).split(' ')[2]}</span><span class="w"><span class="b">${esc(who)}</span><span class="sm mut n">${esc(c.number)} · ${esc(sub)}</span></span>
-  <span class="r"><span class="b n">${money(c.amount)}</span><span class="sm ${k === 'bad' ? 'cbad' : 'mut'}">${open || c.wait ? L.whenText(c.due, today()) : L.fmtDate(c.due)}</span></span></button>`;
+  const flag = open ? shop.flag(c) : '';
+  const h = `<button class="it" data-a="open" data-id="${c.id}"><span class="dt ${k}"><b class="n">${+c.due.slice(8)}</b>${L.fmtDate(c.due).split(' ')[2]}</span><span class="w"><span class="b">${esc(who)}</span><span class="sm mut n">${esc(c.number)} · ${esc(sub)}</span>${flag}</span>
+  <span class="r"><span class="b n">${money(c.amount)}</span><span class="sm ${k === 'bad' ? 'cbad' : 'mut'}">${hold ? 'on hold' : open || c.wait ? L.whenText(c.due, today()) : L.fmtDate(c.due)}</span></span></button>`;
   return `<div class="rw" ${open ? `data-swipe="${c.id}"` : ''}>${open ? `<span class="und" aria-hidden="true">Cleared${ic('ok')}</span>` : ''}${h}</div>`;
 }
 const listOf = a => `<div class="list">${a.map(row).join('')}</div>`;
@@ -682,7 +683,7 @@ async function act(r, heard) {
     case 'undo': if (!S.undo) return answer('There is nothing to undo.'); { const u = S.undo; S.undo = null; $('#toast').classList.remove('on'); await u(); return answer('Undone.'); }
     case 'close': if (sheet.open) { closeSheet(); return answer('Closed. Anything else?'); } hands = false; return answer('OK.', '', '', { end: true });
     case 'tab': if (sheet.open) closeSheet(); if (S.tab !== r.tab) goTab(r.tab); return answer({ cal: 'Here is your calendar.', set: 'Here are your alerts and accounts.', home: 'Here is the home screen.', list: 'Here are your cheques.' }[r.tab]);
-    case 'shop': if (sheet.open) closeSheet(); if (!inShop()) goTab('s_over'); if (!S.d.shop) return answer('The shop section is coming soon.'); if (!shop.ready()) { await wait(900); if (!shop.ready()) return answer('Here is the shop. Enter your PIN to open it.'); } return answer(esc(shop.talk(' shop summary ', null, true).text));
+    case 'shop': if (sheet.open) closeSheet(); if (!inShop()) goTab('s_over'); if (!S.d.shop) return answer('The shop section is coming soon.'); if (!shop.ready()) { await wait(900); if (!shop.ready()) return answer(shop.K.lock ? 'Here is the shop. Enter your PIN to open it.' : 'Here is the shop. I am still reading it.'); } return answer(esc(shop.talk(' shop summary ', null, true).text));
     case 'scan': closeVoice(); if (sheet.open) closeSheet(); S.viaVoice = true; if (!store.get('cq_quiet')) Talk.say('Point at the cheque.', { voice: store.get('cq_voice') }); return openScan(true);
     case 'list': if (sheet.open) closeSheet(); S.tab = 'list'; S.q = r.q || ''; if (r.view) S.view = r.view; render(); return answer('Here they are.');
     case 'open': return single('open', c => { openCheque(c.id); return reply(A1.about(c, ' ', vctx())); });
@@ -747,7 +748,7 @@ addEventListener('popstate', () => { if (S.d && S.tab !== 'home') { S.tab = 'hom
 addEventListener('beforeinstallprompt', e => { e.preventDefault(); S.bip = e; if (S.guide) installGuide(); });
 addEventListener('appinstalled', () => { S.bip = null; S.done = true; if (S.guide) installGuide(); });
 const byId = id => S.d.cheques.find(c => c.id === id);
-const shop = makeShop({ S, $, esc, money, ic, note, api, toast, busy, render: () => render(), goTab, openSheet, closeSheet, chequeForm, setStatus, load, derive, hex, today, listOf });
+const shop = makeShop({ S, $, esc, money, ic, note, api, toast, busy, render: () => render(), goTab, openSheet, closeSheet, chequeForm, setStatus, load, derive, hex, today, listOf, keep: (k, v) => G.save(k, v), kept: k => G.read(k) });
 const testAll = async () => { const r = DEMO ? { sent: 1 } : await api('push/all', 'POST', {}); if (r.gone) load(); return [r.sent ? `Test sent to ${r.sent} phone${r.sent > 1 ? 's' : ''}.` : '', r.later ? `${r.later} more will get it in a few minutes.` : '', r.gone ? `${r.gone} old phone${r.gone > 1 ? 's' : ''} removed.` : '', r.failed ? `${r.failed} did not accept it. Try again later.` : ''].filter(Boolean).join(' '); };
 const A = {
   security: () => security(), theme: e => { theme(e.dataset.v); render(); }, lockmins: e => { G.mins(+e.dataset.n); buzz(6); e.parentNode.querySelectorAll('.chip').forEach(x => x.classList.toggle('on', x === e)); }, locknow: () => { closeSheet(); G.now(); },
@@ -832,8 +833,16 @@ let seen = Date.now();
 document.addEventListener('visibilitychange', () => { if (document.hidden && S.fresh && !S.form && !scanBox.open && !sheet.open && !$('#voice')) location.reload(); });
 document.addEventListener('visibilitychange', () => { if (document.hidden && $('#voice')) { vt++; hands = false; Talk.drop(); Talk.hush(); mood('idle'); } if (!document.hidden && S.d && !scanBox.open && !S.form && Date.now() - seen > 15000) { seen = Date.now(); load(); } });
 if (!DEMO && 'serviceWorker' in navigator) {
-  navigator.serviceWorker.register('/sw.js').catch(() => {});
-  navigator.serviceWorker.addEventListener('message', async e => { if (e.data?.fresh) { if (!G.typing && !S.form && !scanBox.open && !sheet.open && performance.now() < 8000 && !G.unlocked && document.activeElement?.tagName !== 'INPUT') return location.reload(); S.fresh = true; return; } if (!e.data?.open || !S.d) return; await load(); if (!S.d || S.form) return; endScan(); const p = new URL(e.data.open, location.href).searchParams; if (!p.get('c')) { closeSheet(); S.tab = 'home'; render(); } follow(p); });
+  // a new version arrives by itself: at once when nothing has been touched yet, otherwise the next time the app is left
+  const had = !!navigator.serviceWorker.controller, updated = () => {
+    let last = 0; try { last = +sessionStorage.getItem('cq_new') || 0; } catch {}
+    const calm = !S.touched && !S.form && !scanBox.open && !sheet.open && !$('#voice') && !G.typing && !(G.on && G.unlocked) && document.activeElement?.tagName !== 'INPUT';
+    if (!calm || Date.now() - last < 60000) { S.fresh = true; return; } try { sessionStorage.setItem('cq_new', Date.now()); } catch {} location.reload();
+  };
+  addEventListener('pointerdown', () => (S.touched = true), { once: true, capture: true });
+  navigator.serviceWorker.addEventListener('controllerchange', () => had && updated());
+  navigator.serviceWorker.register('/sw.js').then(reg => { let t = Date.now(); document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - t > 1800000) { t = Date.now(); reg.update().catch(() => {}); } }); }).catch(() => {});
+  navigator.serviceWorker.addEventListener('message', async e => { if (!e.data?.open || !S.d) return; await load(); if (!S.d || S.form) return; endScan(); const p = new URL(e.data.open, location.href).searchParams; if (!p.get('c')) { closeSheet(); S.tab = 'home'; render(); } follow(p); });
 }
 // ---------- fingers: drag a sheet down, swipe a cheque, pull to refresh, swipe the month ----------
 let T0 = null, swiped = 0, holdT; addEventListener('contextmenu', e => { if (!e.target.closest('input,textarea')) e.preventDefault(); });

@@ -8,21 +8,22 @@ export const TITLES = { s_over: 'The shop', s_mine: 'To me', s_all: 'All cheques
 export const ICONS = { chart: '<path d="M4 19h16M6 15l4-5 3 3 5-7"/>', stack: '<rect x="3" y="9" width="18" height="10" rx="2"/><path d="M6 6h12M9 3h6"/>', bank: '<path d="M4 10 12 4l8 6zM6 10v7M10 10v7M14 10v7M18 10v7M4 20h16"/>', back: '<path d="M9 7 4 12l5 5M4 12h11a5 5 0 0 1 0 10h-1"/>', lock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>', out: '<path d="M14 4h6v6M20 4l-9 9M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/>' };
 const MANAGER = 'https://asifabooasif.github.io/LK-PAYMENTS-MANAGE/';
 
-export function makeShop({ S, $, esc, money, ic, note, api, toast, busy, render, goTab, openSheet, closeSheet, chequeForm, setStatus, load, derive, hex, today, listOf }) {
+export function makeShop({ S, $, esc, money, ic, note, api, toast, busy, render, goTab, openSheet, closeSheet, chequeForm, setStatus, load, derive, hex, today, listOf, keep, kept }) {
   const K = { raw: null, lock: null, m: null, cmp: null, view: 'open', q: '', st: 'open', names: null, pick: null, find: '', more: 60 }; let going = false, hidden = 0;
   const sum = a => a.reduce((t, c) => t + c.a, 0), on = () => S.d?.shop, sure = () => K.raw?.ok && K.m;
-  const work = () => { if (!K.raw?.ok) { K.m = null; return; } K.m = M.model(K.raw, today()); K.cmp = M.compare(K.m, S.d.cheques); };
+  const work = () => { if (!K.raw?.ok) { K.m = null; return; } K.m = M.model(K.raw, today()); K.cmp = M.compare(K.m, S.d.cheques); K.by = new Map(K.cmp.rows.filter(r => r.me).map(r => [r.me.id, r])); K.risk = new Set(K.m.shorts.flatMap(x => x.mine.map(c => c.id))); };
   const inShop = () => TABS.includes(S.tab), draw = () => { if ((inShop() || S.tab === 'home') && document.activeElement?.type !== 'search') render(); };
 
   // ---------- getting the figures ----------
-  async function fetchIt() { try { K.raw = await api('shop'); K.lock = null; } catch (e) { if (e.status === 423) { K.raw = K.m = null; K.lock = { salt: e.salt }; } else throw e; } work(); }
+  async function fetchIt() { try { K.raw = await api('shop'); K.lock = null; keep('cq_shop', K.raw.ok && !K.raw.pin ? K.raw : null); } catch (e) { if (e.status === 423) { K.raw = K.m = null; K.lock = { salt: e.salt }; } else throw e; } work(); }
   async function open(force) { // shows what is known at once, then asks the shop for anything new
     if (!on() || going) return; going = true;
     try {
+      if (!K.raw && !K.lock) { const c = await kept('cq_shop'); if (c?.ok) { K.raw = c; work(); draw(); } } // at once, from the phone's own encrypted copy
       await fetchIt(); draw(); if (K.lock || S.off) return;
       if (force || !K.raw.ok || Date.now() - K.raw.at > 60000) for (let i = 0; i < 400; i++) { const r = await api('shop/sync', 'POST', {}); if (!K.raw) return; K.raw.got = r.got; K.raw.err = r.err; if (r.err || !r.busy) break; if (!K.m) draw(); await new Promise(z => setTimeout(z, 150)); }
       const err = K.raw?.err; await fetchIt(); if (K.raw && err) K.raw.err = err; draw();
-    } catch (e) { if (e.status === 401) throw e; K.fail = e.message; if (!K.raw) draw(); else toast(e.message); } finally { going = false; }
+    } catch (e) { if (e.status === 401) throw e; K.fail = e.message; if (!K.raw) draw(); else if (inShop() && !(e.offline && S.off)) toast(e.offline ? 'No internet. Showing the last figures.' : e.message); } finally { going = false; }
   }
   async function lock(tell) { if (!K.raw?.pin) return; K.raw = K.m = K.cmp = K.names = null; K.lock = null; try { await api('shop/lock', 'POST', {}); } catch {} if (tell) { goTab('home'); toast('Shop locked'); } }
   document.addEventListener('visibilitychange', () => { if (document.hidden) hidden = Date.now(); else if (K.raw && hidden && Date.now() - hidden > 5 * 60000 && K.raw.pin) { lock(); if (inShop()) { closeSheet(); render(); open(); } } else if (K.raw && inShop()) open(); });
@@ -128,10 +129,15 @@ export function makeShop({ S, $, esc, money, ic, note, api, toast, busy, render,
   const input = e => { if (e.dataset.i === 's_q') { K.q = e.value; K.more = 60; $('#s_res').innerHTML = res(); document.querySelectorAll('[data-a=s_view]').forEach(b => b.classList.toggle('on', !K.q && b.dataset.v === K.st)); } if (e.dataset.i === 's_find') { K.find = e.value; $('#s_names').innerHTML = nameList(); } };
   const shopSide = c => { const r = sure() && K.cmp.rows.find(x => x.me?.id === c.id); if (!r) return ''; return r.warn.length ? note(r.warn.some(w => w[0] === 'dead' || w[0] === 'amount') ? 'bad' : '', 'warn', `<b>At the shop: ${esc(M.statusText(r.c))}</b><br>${r.warn.map(w => esc(w[1])).join('<br>')}`) : note('ok', 'ok', `<b>At the shop: ${esc(M.statusText(r.c))}</b><br>Number, amount and date match.`); };
   let early = 0; // read the shop quietly once the home screen shows, so notes and spoken questions are ready
+  const flag = c => { // the shop's word on one of my cheques, shown in my own list
+    if (!sure()) return ''; const r = K.by.get(c.id); if (!r) return ''; const w = r.warn.find(w => ['dead', 'hold', 'amount', 'date', 'clear'].includes(w[0])), t = w && { dead: `Shop: ${M.LABEL[r.c.s].toLowerCase()}`, hold: r.c.h ? `Shop: hold to ${L.fmtDate(r.c.h).split(' ').slice(1).join(' ')}` : 'Shop: on hold', amount: 'Shop: different amount', date: `Shop: dated ${L.fmtDate(r.c.d).split(' ').slice(1).join(' ')}`, clear: r.c.s === 'settled' ? 'Shop: paid directly' : 'Shop: cleared' }[w[0]];
+    return t ? `<span class="tags"><span class="tag ${w[0] === 'dead' || w[0] === 'amount' ? 'bad' : w[0] === 'clear' ? 'ok' : 'warn'}">${esc(t)}</span></span>` : K.risk.has(r.c.id) ? '<span class="tags"><span class="tag warn">Shop may be short of money</span></span>' : '';
+  };
+  const onHold = c => { const r = sure() && K.by.get(c.id); return !!r && M.held(r.c) && (!r.c.h || r.c.h > today()); };
   const homeNote = () => { if (on() && !K.raw && !K.lock && !S.off && Date.now() - early > 60000) { early = Date.now(); setTimeout(() => open().catch(() => {}), 400); } if (!sure() || !K.raw.me) return ''; work(); const n = K.cmp.missing.length, d = K.cmp.differ.length; return n || d ? note('info', 'list', `<b>From the shop: ${[n ? `${n} not in my app` : '', d ? `${d} to check` : ''].filter(Boolean).join(', ')}</b><button class="btn" data-a="s_look">Look</button>`) : ''; };
   A.s_look = () => { K.view = K.cmp.differ.length ? 'check' : 'missing'; goTab('s_mine'); };
   function talk(t, when, sure_) { // a spoken question about the shop -> an answer, or null
     if (!on()) return sure_ ? { text: 'The shop section is coming soon.', shop: 'over' } : null; if (!sure()) return sure_ ? { text: K.lock ? 'The shop is locked. Open it with your PIN first, then ask me again.' : 'I am still reading the shop. Ask me again in a moment.', shop: 'over' } : null; work(); return M.ask(t, K.m, K.cmp, when, !sure_);
   }
-  return { page, open, lock, A, submit, input, sw, shopSide, homeNote, talk, openOne, ready: sure, K, forget: () => { K.raw = K.m = K.cmp = K.names = K.lock = null; } };
+  return { page, open, lock, A, submit, input, sw, shopSide, homeNote, flag, onHold, talk, openOne, ready: sure, K, forget: () => { K.raw = K.m = K.cmp = K.names = K.lock = null; } };
 }
