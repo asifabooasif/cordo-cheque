@@ -62,9 +62,16 @@ async function sendWaiting() {
   if (n) toast(`${n} saved cheque${n > 1 ? 's' : ''} sent.`);
 }
 const addWaiting = () => { if (!S.wait?.length) return; S.d.cheques = [...S.d.cheques.filter(c => !c.wait), ...S.wait.map(asCheque)].sort((a, b) => a.due.localeCompare(b.due)); };
+let loading = 0, since = 0; // while the newest is on its way, a small line says how old the picture is
+function netLine() {
+  const el = $('#net'), old = S.d?.at && Date.now() - S.d.at > 60000; if (!loading || !S.d || !$('#page')) { el?.remove(); return; } if (el || Date.now() - since < 1200) return;
+  const d = document.createElement('div'); d.id = 'net'; d.setAttribute('role', 'status'); const n = old && L.localNow(S.d.at); d.textContent = old ? `Updating. Saved ${n.date === today() ? L.fmtTime(n.time) : L.fmtDate(n.date)}` : 'Updating'; document.body.append(d);
+}
+setInterval(netLine, 400);
+const newest = async () => { if (!loading++) since = Date.now(); try { return { ...await api('state'), at: Date.now() }; } finally { loading--; netLine(); } };
 async function load() {
-  try { if (!DEMO) await sendWaiting(); S.d = await api('state'); S.off = false; G.save('cq_last', { ...S.d, at: Date.now() }); }
-  catch (e) { if (e.status === 401) { G.wipe(); S.d = null; return start(); } if (!e.offline && S.d) toast(e.message); S.off = true; S.d ||= await G.read('cq_last'); if (!S.d) return offline(e.message); }
+  try { if (!DEMO) await sendWaiting(); S.d = await newest(); S.off = false; S.slow = false; G.save('cq_last', S.d); }
+  catch (e) { if (e.status === 401) { G.wipe(); S.d = null; return start(); } if (!e.offline && S.d) toast(e.message); S.off = true; S.slow = !!e.slow; S.d ||= await G.read('cq_last'); if (!S.d) return offline(e.message); }
   addWaiting(); render(); badge();
   if (S.want) { const w = S.want; S.want = null; openCheque(w); }
 }
@@ -77,7 +84,7 @@ async function start() {
   if (sheet.open) sheet.close(); if (!DEMO) { if (G.on && !G.unlocked) { await G.lock(); if (!G.on) return; } else await G.ready(); }
   S.d = G.unlocked ? await G.read('cq_last') : null;
   if (S.d) { // open at once with what this phone already has, then refresh quietly
-    S.wait ??= await G.read('cq_wait') || []; addWaiting(); render(); const go = afterOpen(true); await load(); await go; return S.d && !S.off ? readSub() : undefined;
+    S.wait ??= await G.read('cq_wait') || []; addWaiting(); knownSub(); render(); const go = afterOpen(true); readSub(); await load(); await go; return S.d && !S.off ? readSub() : undefined;
   }
   let h; try { h = await rawApi('hello'); } catch (e) { return offline(e.message); }
   if (h.signedIn) return ready(h.lock);
@@ -133,18 +140,22 @@ const b64u = b => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g,
 async function sendSub(sub) {
   const old = store.get('cq_ep');
   await api('push', 'POST', { endpoint: sub.endpoint, p256dh: b64u(sub.getKey('p256dh')), auth: b64u(sub.getKey('auth')), old, device: isIOS ? 'iPhone' : /Android/.test(navigator.userAgent) ? 'Android phone' : 'Computer' });
-  store.set('cq_ep', sub.endpoint); S.sub = sub;
+  store.set('cq_ep', sub.endpoint); store.set('cq_off', null); S.sub = sub;
 }
-async function readSub() { // also repairs the link if the phone changed its alert address
-  if (DEMO || !pushAble()) return;
+function knownSub() { // what this phone already knows, before any internet: never ask for something that is already on
+  if (DEMO) return; const ok = pushAble() && Notification.permission === 'granted'; if (ok && store.get('cq_ep') && !S.sub) S.sub = { endpoint: store.get('cq_ep') }; S.asked = !ok || !!store.get('cq_off');
+}
+async function readSub() { // repairs the link by itself if the phone lost or changed its alert address; asks only when the phone has never been allowed
+  if (DEMO) return; knownSub(); if (!pushAble()) return; const want = Notification.permission === 'granted' && !store.get('cq_off'); if (!want) { S.sub = null; if (S.d) render(); return; }
   try {
     const r = await navigator.serviceWorker.ready; let s = await r.pushManager.getSubscription();
     if (s && s.options?.applicationServerKey && b64u(s.options.applicationServerKey) !== S.d.pushKey) { await s.unsubscribe(); s = null; }
-    if (!s && Notification.permission === 'granted' && store.get('cq_ep')) s = await r.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(S.d.pushKey) });
-    if (s && store.get('cq_ep')) { S.sub = s; if (!S.off && (s.endpoint !== store.get('cq_ep') || !S.d.devices.some(d => s.endpoint.endsWith(d.tail) && d.mine))) { await sendSub(s); await load(); } }
-  } catch (e) { console.warn(e); }
+    if (!s) s = await r.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(S.d.pushKey) });
+    if (s) { S.sub = s; if (S.at0() && (s.endpoint !== store.get('cq_ep') || !S.d.devices.some(d => s.endpoint.endsWith(d.tail) && d.mine))) { await sendSub(s); await load(); } }
+  } catch (e) { console.warn(e); if (!store.get('cq_ep')) { S.sub = null; S.asked = true; } }
   if (S.d) render();
 }
+S.at0 = () => !S.off && !loading && S.d?.at && Date.now() - S.d.at < 120000; // the list of phones is fresh
 async function alertsOn() {
   if (DEMO) { S.sub = { endpoint: 'demo' }; render(); return toast('Preview only. The real app asks iPhone for permission here.'); }
   if (!pushAble()) throw new Error(isIOS && !installed() ? 'Open the app from your Home Screen first. Safari does not allow alerts.' : 'This phone or browser does not support alerts. An iPhone needs iOS 16.4 or newer.');
@@ -154,8 +165,8 @@ async function alertsOn() {
   await load(); await api('push/test', 'POST', { endpoint: S.sub.endpoint }); toast('Alerts are on. A test alert is on its way.');
 }
 async function alertsOff() {
-  const ep = S.sub?.endpoint || store.get('cq_ep'); if (!DEMO) { await api('push/off', 'POST', { endpoint: ep }); await S.sub?.unsubscribe?.(); }
-  store.set('cq_ep', null); S.sub = null; await load(); toast('Alerts are off on this phone.');
+  const ep = S.sub?.endpoint || store.get('cq_ep'); if (!DEMO) { await api('push/off', 'POST', { endpoint: ep }); await (await (await navigator.serviceWorker.ready).pushManager.getSubscription())?.unsubscribe(); }
+  store.set('cq_ep', null); store.set('cq_off', 1); S.sub = null; S.asked = true; await load(); toast('Alerts are off on this phone.');
 }
 
 // ---------- pieces ----------
@@ -187,7 +198,7 @@ function render() {
   if (!S.d) return;
   shell(); const page = $('#page'), moved = S.last && S.last !== S.tab, dir = Math.sign(ORDER.indexOf(S.tab) - ORDER.indexOf(S.last));
   const chips = page.querySelector('.scroll')?.scrollLeft, side = inShop(), bar = navNow() === SNAV ? 's' : 'm'; document.body.classList.toggle('shopside', side); if (($('nav').dataset.k || 'm') !== bar) { $('nav').dataset.k = bar; $('nav > div').innerHTML = `<em id="pill"></em>${navHtml()}`; }
-  page.innerHTML = `${S.off ? `<div style="margin-bottom:14px">${note('', 'warn', 'No internet. You can look, and add new cheques. They are sent when you are online. <button class="link" data-a="retry">Try again</button>')}</div>` : ''}${({ home, list: cheques, cal: calendar, set: settings }[S.tab] || shop.page)()}`;
+  page.innerHTML = `${S.off ? `<div style="margin-bottom:14px">${note('', 'warn', `${S.slow ? 'The internet is very slow.' : 'No internet.'} You can look, and add new cheques. They are sent when you are online. <button class="link" data-a="retry">Try again</button>`)}</div>` : ''}${({ home, list: cheques, cal: calendar, set: settings }[S.tab] || shop.page)()}`;
   if (chips && !moved) page.querySelector('.scroll').scrollLeft = chips;
   if (S.last !== S.tab) {
     document.querySelectorAll('nav [data-t]').forEach(b => { const on = b.dataset.t === S.tab; b.classList.toggle('on', on); on ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'); });
@@ -239,7 +250,7 @@ function clearRun() { const cx = planCx(), a = S.d.cheques.filter(c => L.isOpen(
 function home() {
   const t = today(), all = S.d.cheques, open = all.filter(L.isOpen), lateL = open.filter(late), next = open.filter(c => !late(c)), ret = all.filter(c => c.status === 'returned');
   const wk = next.filter(c => c.due <= L.addDays(t, 7)), cin = wk.filter(c => c.dir === 'in' && c.status !== 'given'), cout = wk.filter(c => c.dir === 'out');
-  let h = `<div class="top"><div><h1>Cheques</h1><p class="mut">${L.fmtDate(t, true)}</p></div>${S.sub || S.off ? '' : `<button class="chip on" data-a="on">${ic('bell')}Turn on alerts</button>`}</div>${shop.sw('home')}<div class="stack" style="margin-top:14px">`;
+  let h = `<div class="top"><div><h1>Cheques</h1><p class="mut">${L.fmtDate(t, true)}</p></div>${S.sub || S.off || !(S.asked || DEMO) ? '' : `<button class="chip on" data-a="on">${ic('bell')}Turn on alerts</button>`}</div>${shop.sw('home')}<div class="stack" style="margin-top:14px">`;
   if (all.length) h += planCard(); h += shop.homeNote() + shortNotes();
   if (!all.length) return h + `<div class="card empty"><h2>Scan your first cheque</h2><p>Point the camera at a cheque. The app reads the number, amount and date, and reminds you ${S.d.settings.days.length ? `from ${S.d.settings.days[0]} days before` : 'before it is due'}.</p><button class="btn" data-a="scan">${ic('scan')}Scan a cheque</button><button class="btn soft" data-a="photo" style="margin-top:10px">${ic('photo')}Choose a photo</button><button class="link" data-a="type" style="margin-top:8px">Type it instead</button></div></div>`;
   const hero = next[0];
@@ -285,11 +296,11 @@ function calendar() {
 // ---------- alerts and settings ----------
 const sw = (k, on, title, sub) => `<button class="sw" role="switch" aria-checked="${!!on}" data-a="sw" data-k="${k}"><span><span class="b" style="display:block">${title}</span>${sub ? `<span class="sm mut">${sub}</span>` : ''}</span><i></i></button>`;
 function settings() {
-  const s = S.d.settings, now = L.localNow(), nx = L.nextAlert(S.d.cheques, s, now), alive = S.d.beat && Date.now() - S.d.beat < 10 * 60000 || DEMO;
+  const s = S.d.settings, now = L.localNow(), nx = L.nextAlert(S.d.cheques, s, now), alive = S.d.alive !== false || Date.now() - (S.d.at || 0) > 120000 || DEMO; // said by the server at the moment it answered, so an old copy can never raise a false alarm
   const times = (k, a) => `<div class="chips">${a.map(t => `<button class="chip on" data-a="deltime" data-k="${k}" data-v="${t}" aria-label="Remove ${L.fmtTime(t)}">${L.fmtTime(t)} ${ic('x').replace('class="ic"', 'class="ic" style="width:16px;height:16px"')}</button>`).join('')}${a.length < 6 ? `<button class="chip" data-a="addtime" data-k="${k}">Add a time</button>` : ''}</div>`;
   return `<div class="top"><h1>Alerts</h1></div><div class="stack">
   ${S.sub ? note('ok', 'ok', `<b>Alerts are on for this phone</b><br>${nx ? `Next: ${L.whenText(nx.date, now.date)}, ${L.fmtTime(nx.time)}. ${esc(nx.count > 1 ? nx.count + ' alerts' : nx.first.title)}` : 'No alerts are waiting.'}<div class="row"><button class="btn soft" data-a="test">Send a test</button><button class="btn plain" data-a="off">Turn off</button></div>`)
-    : note('info', 'bell', `<b>Get alerts on this phone</b><br>They arrive on the lock screen even when the app is closed.<button class="btn" data-a="on">Turn on alerts</button>`)}
+    : !(S.asked || DEMO) ? '' : note('info', 'bell', `<b>Get alerts on this phone</b><br>They arrive on the lock screen even when the app is closed.<button class="btn" data-a="on">Turn on alerts</button>`)}
   ${alive || S.off ? '' : note('bad', 'warn', `<b>Alerts are paused</b><br>${S.d.beat ? `It last ran ${new Date(S.d.beat).toLocaleString('en-GB', { timeZone: L.TZ })}.` : 'If you just installed the app, wait up to 15 minutes.'} Please contact CORDO if this stays.`)}
   ${S.d.devices.length ? `<div class="card"><h2>Phones with alerts on</h2><ul class="ev" style="margin-top:6px">${S.d.devices.map(d => `<li><span>${esc(d.device)}${S.sub?.endpoint?.endsWith(d.tail) ? ' (this one)' : ''}</span><span class="mut">Added ${L.fmtDate(L.localNow(d.created).date)}</span></li>`).join('')}</ul><button class="btn soft" style="margin-top:10px" data-a="testall">${S.d.devices.length > 1 ? `Send a test to all ${S.d.devices.length}` : 'Send a test'}</button></div>` : ''}
   <div class="card"><h2>When</h2><p class="sm mut" style="margin-top:12px">Days before the due date</p><div class="chips">${[7, 5, 4, 3, 2, 1, 0].map(n => `<button class="chip ${s.days.includes(n) ? 'on' : ''}" aria-pressed="${s.days.includes(n)}" data-a="dayn" data-n="${n}">${n ? n + (n > 1 ? ' days' : ' day') : 'Due day'}</button>`).join('')}</div>
@@ -837,7 +848,7 @@ const A = {
   deltime: e => { const k = e.dataset.k, s = S.d.settings; if (s.times.length + s.dueTimes.length < 2) return toast('Keep at least one alert time. Add another one first.'); saveSettings({ [k]: s[k].filter(t => t !== e.dataset.v) }); },
   addtime: e => askOne('Add an alert time', 'time', e.dataset.k, 'time', 'Time', e.dataset.k === 'dueTimes' ? '09:00' : '08:00'), addhol: () => askOne('Add a bank holiday', 'hol', '', 'date', 'Date', today()), delhol: e => saveSettings({ holidays: S.d.settings.holidays.filter(d => d !== e.dataset.v) }),
   acct: e => acctForm(e.dataset.id), delacct: e => busy(e, async () => { await api('accounts/' + e.dataset.id, 'DELETE'); closeSheet(); await load(); toast('Account deleted'); }), csv,
-  signout: e => busy(e, async () => { if (S.sub) await alertsOff(); await api('logout', 'POST', {}); G.wipe(); S.d = null; S.wait = undefined; brain = null; shop.forget(); S.tab = 'home'; closeVoice(); start(); }),
+  signout: e => busy(e, async () => { if (S.sub) { await alertsOff(); store.set('cq_off', null); } await api('logout', 'POST', {}); G.wipe(); S.d = null; S.wait = undefined; brain = null; shop.forget(); S.tab = 'home'; closeVoice(); start(); }),
   sw: e => {
     buzz(6);
     const k = e.dataset.k, on = e.getAttribute('aria-checked') !== 'true';
