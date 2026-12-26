@@ -5,7 +5,7 @@ import { askGemini } from './scan.js';
 import { canAssist, hear, understand } from './assist.js';
 import { SHOP_SCHEMA, shopStep, shopData, shopNames, saveMe, shopAlerts, tidyShop } from './shop.js';
 
-import { LOCK_SCHEMA, lockApi, lockInfo, locked, seen, note, drop, dropAll, tidyLock, idle, device } from './lock.js';
+import { LOCK_SCHEMA, lockApi, lockRow, locked, seen, note, drop, dropAll, tidyLock, idle, device } from './lock.js';
 
 const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)`,
@@ -28,7 +28,8 @@ const SCHEMA = [
   ...SHOP_SCHEMA, ...LOCK_SCHEMA,
 ];
 let ready;
-const init = env => (ready ||= env.DB.batch(SCHEMA.map(s => env.DB.prepare(s))).catch(e => { ready = null; throw e; }));
+const VERSION = String(SCHEMA.join().split('').reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7)); // changes by itself when the tables change
+const init = env => (ready ||= env.DB.batch([...SCHEMA.map(s => env.DB.prepare(s)), env.DB.prepare(`INSERT INTO meta (k,v) VALUES ('schema',?1) ON CONFLICT(k) DO UPDATE SET v=?1`).bind(VERSION)]).catch(e => { ready = null; throw e; }));
 const q = (env, sql, ...a) => env.DB.prepare(sql).bind(...a);
 const all = async (env, sql, ...a) => (await q(env, sql, ...a).all()).results;
 const getMeta = async (env, k) => { const r = await q(env, 'SELECT v FROM meta WHERE k=?', k).first(); return r ? JSON.parse(r.v) : null; };
@@ -64,11 +65,12 @@ async function state(env, sid) {
 // ---------- sign-in ----------
 const secure = req => new URL(req.url).protocol === 'https:'; // __Host- : the cookie can never be set or read by another address
 const cookie = (req, v, age) => `${secure(req) ? '__Host-cq' : 'cq'}=${v}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${age}${secure(req) ? '; Secure' : ''}`;
-async function signedIn(req, env) {
+async function who(req, env) { // the owner, this phone's sign-in and its lock, all in one trip to the database
   const c = req.headers.get('Cookie') || '', m = c.match(/(?:^|;\s*)__Host-cq=([0-9a-f]{64})/) || c.match(/(?:^|;\s*)cq=([0-9a-f]{64})/);
-  if (!m) return null;
-  const id = await sha(m[1]), r = await q(env, 'SELECT created FROM sessions WHERE id=?', id).first();
-  return r && Date.now() - r.created < 365 * 86400000 ? id : null;
+  const id = m ? await sha(m[1]) : '', ask = () => env.DB.batch([q(env, `SELECT k, v FROM meta WHERE k IN ('owner','schema','shop_pin')`), q(env, 'SELECT created FROM sessions WHERE id=?', id), lockRow(env, id)]);
+  let r = null; try { r = await ask(); } catch {} if (!r || r[0].results.find(x => x.k === 'schema')?.v !== VERSION) { ready = null; await init(env); r = await ask(); } // a new or updated database
+  const get = k => { const x = r[0].results.find(x => x.k === k); return x ? JSON.parse(x.v) : null; }, s = r[1].results[0], owner = get('owner');
+  return { owner, pin: get('shop_pin'), sid: owner && s && Date.now() - s.created < 365 * 86400000 ? id : null, lock: r[2].results[0] || null };
 }
 async function newSession(req, env) {
   const t = hex(crypto.getRandomValues(new Uint8Array(32)));
@@ -153,14 +155,13 @@ async function skipPast(env, s) {
 
 // ---------- routes ----------
 async function api(req, env) {
-  await init(env);
   const url = new URL(req.url), p = url.pathname.slice(5), M = req.method;
   if (M !== 'GET' && req.headers.get('X-Cordo') !== '1') throw new Bad('Blocked.', 403);
   { const o = req.headers.get('Origin'); if (o && o !== url.origin || req.headers.get('Sec-Fetch-Site') === 'cross-site') throw new Bad('Blocked.', 403); }
   const body = async () => { try { const b = await req.json(); if (b && typeof b === 'object') return b; } catch {} throw new Bad('The app sent something the server could not read.'); };
-  const owner = await getMeta(env, 'owner');
+  const me = await who(req, env), { owner, sid } = me;
 
-  if (p === 'hello') { const id = owner && await signedIn(req, env); return json({ setup: !!owner, codeSet: !!env.SETUP_CODE, salt: owner?.salt || '', signedIn: !!id, lock: id ? await lockInfo(env, id) : null }); }
+  if (p === 'hello') return json({ setup: !!owner, codeSet: !!env.SETUP_CODE, salt: owner?.salt || '', signedIn: !!sid, lock: sid && me.lock ? { salt: me.lock.salt, bio: me.lock.bio } : null });
   if (p === 'setup' && M === 'POST') { // first use, or a forgotten password: both need the setup code kept in Cloudflare
     const b = await body();
     if (!env.SETUP_CODE || env.SETUP_CODE.length < 6) throw new Bad('This app is not ready yet. Please contact CORDO.', 409);
@@ -176,12 +177,11 @@ async function api(req, env) {
     await guard(req, env, () => (owner && same(h, owner.hash) ? '' : 'That password is not right.'));
     await note(env, req, 'Signed in').run(); await alarm(env, 'New sign-in to your cheques', `On ${device(req)}. If this was not you, open Security and sign it out.`); return newSession(req, env);
   }
-  const sid = owner && await signedIn(req, env);
   if (!sid) throw new Bad('Please sign in.', 401);
   if (p === 'logout' && M === 'POST') { await env.DB.batch(drop(env, sid)); return json({ ok: true }, 200, { 'Set-Cookie': cookie(req, '', 0) }); }
   if (p === 'lock' || p.startsWith('lock/')) return lockApi({ p, M, req, env, sid, url, body, json, Bad, sha, same, guard, owner, setMeta, alarm: (t, b) => alarm(env, t, b) });
-  { const l = await locked(env, sid); if (l) return json(l, 423); } // a locked app gets nothing
-  if (p === 'state') { await seen(env, req, sid).run(); return json(await state(env, sid)); }
+  { const l = await locked(env, sid, me.lock); if (l) return json(l, 423); } // a locked app gets nothing
+  if (p === 'state') { const [d] = await Promise.all([state(env, sid), seen(env, req, sid).run()]); return json(d); }
 
   if (p === 'scan' && M === 'POST') {
     if (!env.GEMINI_API_KEY) throw new Bad('This reader is not switched on. Please type the details.', 409);
@@ -197,7 +197,7 @@ async function api(req, env) {
 
   // the shop's cheque manager, view only, behind its own PIN
   if (p === 'shop' || p.startsWith('shop/')) {
-    const pin = await getMeta(env, 'shop_pin'), HEX = /^[0-9a-f]{64}$/, LONG = 10 * 60000, letIn = () => q(env, 'INSERT INTO shop_open (sid, until) VALUES (?1,?2) ON CONFLICT(sid) DO UPDATE SET until=?2', sid, Date.now() + LONG);
+    const { pin } = me, HEX = /^[0-9a-f]{64}$/, LONG = 10 * 60000, letIn = () => q(env, 'INSERT INTO shop_open (sid, until) VALUES (?1,?2) ON CONFLICT(sid) DO UPDATE SET until=?2', sid, Date.now() + LONG);
     if (p === 'shop/lock' && M === 'POST') { await q(env, 'DELETE FROM shop_open WHERE sid=?', sid).run(); return json({ ok: true }); }
     if (p === 'shop/pin' && M === 'POST') { // a shop PIN is optional; changing one needs the app password
       const b = await body(); if (!HEX.test(b.key) || !/^[0-9a-f]{32}$/.test(b.salt)) throw new Bad('Please try again.');
@@ -205,7 +205,7 @@ async function api(req, env) {
       await env.DB.batch([setMeta(env, 'shop_pin', { salt: b.salt, hash: await sha(b.key) }), q(env, 'DELETE FROM shop_open'), letIn()]); return json({ ok: true });
     }
     if (p === 'shop/open' && M === 'POST') { const h = await sha(String((await body()).key || '')); await guard(req, env, () => (pin && same(h, pin.hash) ? '' : 'That PIN is not right.')); await letIn().run(); return json({ ok: true }); }
-    const until = await q(env, 'SELECT until FROM shop_open WHERE sid=?', sid).first('until');
+    const until = pin ? await q(env, 'SELECT until FROM shop_open WHERE sid=?', sid).first('until') : 0;
     if (pin && (!until || until < Date.now())) return json({ locked: true, salt: pin.salt, error: 'The shop is locked.' }, 423); // only when the owner chose a shop PIN
     if (p === 'shop/pin' && M === 'DELETE') { const h = await sha(String((await body()).pass || '')); await guard(req, env, () => (same(h, owner.hash) ? '' : 'That password is not right.')); await env.DB.batch([q(env, `DELETE FROM meta WHERE k='shop_pin'`), q(env, 'DELETE FROM shop_open')]); return json({ ok: true }); }
     if (pin && until < Date.now() + LONG - 60000) await letIn().run();

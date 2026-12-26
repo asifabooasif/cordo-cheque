@@ -26,12 +26,12 @@ export const tidyLock = (env, now) => [...['app_lock', 'passkeys', 'challenges',
 export const idle = (env, now) => q(env, 'SELECT id FROM session_info WHERE seen<?', now - 60 * 86400000).all().then(r => r.results.flatMap(x => drop(env, x.id))); // not used for 60 days: signed out
 
 /** The lock of this phone, or null when it may go on. */
-export async function locked(env, sid) {
-  const l = await q(env, 'SELECT salt, until, (SELECT COUNT(*) FROM passkeys WHERE sid=?1) AS bio FROM app_lock WHERE sid=?1', sid).first(); if (!l) return null;
+export const lockRow = (env, sid) => q(env, 'SELECT salt, until, (SELECT COUNT(*) FROM passkeys WHERE sid=?1) AS bio FROM app_lock WHERE sid=?1', sid);
+export async function locked(env, sid, l) {
+  if (l === undefined) l = await lockRow(env, sid).first(); if (!l) return null;
   const now = Date.now(); if (l.until > now) { if (l.until < now + OPEN - 120000) await q(env, 'UPDATE app_lock SET until=? WHERE sid=? AND until>?', now + OPEN, sid, now).run(); return null; }
   return { applock: true, salt: l.salt, bio: !!l.bio, error: 'The app is locked.' };
 }
-export const lockInfo = (env, sid) => q(env, 'SELECT salt, (SELECT COUNT(*) FROM passkeys WHERE sid=?1) AS bio FROM app_lock WHERE sid=?1', sid).first();
 // ---------- fingerprint and face (WebAuthn): the phone signs a one-time question; the finger or face itself never leaves the phone ----------
 async function ask(env, sid) { const v = b64u(crypto.getRandomValues(new Uint8Array(32))); await q(env, 'INSERT INTO challenges (sid,v,until) VALUES (?1,?2,?3) ON CONFLICT(sid) DO UPDATE SET v=?2, until=?3', sid, v, Date.now() + 180000).run(); return v; }
 async function check(env, sid, url, type, cd, ad) { // the parts every answer must have right
