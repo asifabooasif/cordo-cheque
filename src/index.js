@@ -7,6 +7,7 @@ import { SHOP_SCHEMA, shopStep, shopData, shopNames, saveMe, shopAlerts, tidySho
 
 import { checkEntry, goodPhone } from '../public/book.js';
 import { low } from '../public/shop.js';
+import { checkTodo } from '../public/planner.js';
 import { LOCK_SCHEMA, lockApi, lockRow, locked, seen, note, drop, dropAll, tidyLock, idle, device } from './lock.js';
 
 const SCHEMA = [
@@ -28,6 +29,7 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS runs (slot TEXT PRIMARY KEY, at INTEGER NOT NULL, count INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, endpoint TEXT NOT NULL, payload TEXT NOT NULL, tries INTEGER NOT NULL DEFAULT 0, next_at INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'wait', info TEXT NOT NULL DEFAULT '')`,
   `CREATE TABLE IF NOT EXISTS ledger (id TEXT PRIMARY KEY, kind TEXT NOT NULL, date TEXT NOT NULL, ref TEXT NOT NULL, amount INTEGER NOT NULL, how TEXT NOT NULL, note TEXT NOT NULL, created INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS todos (id TEXT PRIMARY KEY, text TEXT NOT NULL, date TEXT NOT NULL, time TEXT NOT NULL, done INTEGER NOT NULL, sent INTEGER NOT NULL, created INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS people (k TEXT PRIMARY KEY, phone TEXT NOT NULL)`,
   ...SHOP_SCHEMA, ...LOCK_SCHEMA,
 ];
@@ -55,14 +57,30 @@ const accounts = env => all(env, 'SELECT id, name, bank, last4, balance, balance
 const settings = async env => cleanSettings((await getMeta(env, 'settings')) || DEFAULT_SETTINGS);
 const one = async (env, id) => { const c = await q(env, `SELECT ${COLS} ${FROM} WHERE c.id=? AND c.deleted=0`, id).first(); if (!c) throw new Bad('That cheque was not found. It may have been deleted.', 404); return c; };
 const log = (env, id, text) => q(env, 'INSERT INTO events (cheque_id, at, text) VALUES (?,?,?)', id, Date.now(), text);
+async function toStatus(env, id, b) { // -> the statements that move one cheque to its next step
+  const c = await one(env, id), to = b.status;
+  if (b.from && b.from !== c.status) throw new Bad('This cheque was changed on another device. The latest is now shown.', 409);
+  if (!NEXT[c.dir][c.status].includes(to)) throw new Bad(`A cheque that is "${STATUS[c.status].label}" cannot become "${STATUS[to]?.label || to}".`);
+  let gt = c.givenTo, gf = c.givenFor, go = c.givenOn, text = STATUS[to].label;
+  const today = localNow().date;
+  if (to === 'given') {
+    gt = String(b.givenTo || c.givenTo || '').trim().slice(0, 80); gf = ['supplier', 'expense', 'other'].includes(b.givenFor) ? b.givenFor : c.givenFor || 'other'; go = validDate(b.on) ? b.on : c.givenOn || today;
+    if (!gt) throw new Bad('Enter who you gave the cheque to.');
+    text = `Given to ${gt} (${gf === 'supplier' ? 'supplier payment' : gf === 'expense' ? 'expense' : 'other'})`;
+  } else if (to === 'hand') { gt = gf = go = ''; }
+  const closed = STATUS[to].open ? '' : validDate(b.on) ? b.on : today;
+  // the typed account balance follows your own cheques as they clear (and comes back if that is undone)
+  const move = c.dir === 'out' ? (c.status === 'cleared' ? c.amount : 0) - (to === 'cleared' ? c.amount : 0) : 0;
+  return [...(move ? [q(env, 'UPDATE accounts SET balance=balance+? WHERE id=? AND balance IS NOT NULL', move, c.accountId)] : []), q(env, 'UPDATE cheques SET status=?, given_to=?, given_for=?, given_on=?, closed_on=?, updated=? WHERE id=?', to, gt, gf, go, closed, Date.now(), c.id), log(env, c.id, text)];
+}
 
 async function state(env, sid) {
-  const [ch, ac, s, vapid, subs, beat, sent, ledger, folk] = await Promise.all([
+  const [ch, ac, s, vapid, subs, beat, sent, ledger, folk, todos] = await Promise.all([
     all(env, `SELECT ${COLS} ${FROM} WHERE c.deleted=0 ORDER BY c.due, c.created`), accounts(env), settings(env), getMeta(env, 'vapid'),
     all(env, 'SELECT substr(s.endpoint,-24) AS tail, s.device, s.created, s.ok_at AS okAt, (o.sid=?) AS mine FROM subs s LEFT JOIN sub_owner o ON o.endpoint=s.endpoint ORDER BY s.created DESC', sid), getMeta(env, 'beat'),
-    all(env, `SELECT at, payload, state FROM outbox ORDER BY id DESC LIMIT 15`), all(env, 'SELECT id, kind, date, ref, amount, how, note, created FROM ledger ORDER BY date, created LIMIT 5000'), all(env, 'SELECT k, phone FROM people'),
+    all(env, `SELECT at, payload, state FROM outbox ORDER BY id DESC LIMIT 15`), all(env, 'SELECT id, kind, date, ref, amount, how, note, created FROM ledger ORDER BY date, created LIMIT 5000'), all(env, 'SELECT k, phone FROM people'), all(env, `SELECT id, text, date, time, done FROM todos WHERE done=0 OR done>? ORDER BY date, time LIMIT 300`, Date.now() - 7 * 86400000),
   ]);
-  return { ledger, people: folk, cheques: ch, accounts: ac, settings: s, pushKey: vapid.pub, devices: subs, beat, ai: !!env.GEMINI_API_KEY, talk: canAssist(env), shop: !!env.SHOP_KEY, now: localNow(),
+  return { ledger, people: folk, todos, cheques: ch, accounts: ac, settings: s, pushKey: vapid.pub, devices: subs, beat, ai: !!env.GEMINI_API_KEY, talk: canAssist(env), shop: !!env.SHOP_KEY, now: localNow(),
     sent: sent.map(x => { const p = JSON.parse(x.payload).notification; return { at: x.at, title: p.title, state: x.state }; }) };
 }
 
@@ -123,6 +141,8 @@ export async function tick(env, ms) {
     for (const a of list) for (const u of subs) jobs.push(q(env, 'INSERT INTO outbox (at, endpoint, payload, next_at) VALUES (?,?,?,?)', ms, u.endpoint, payload(env, a, origin, badge), ms));
     try { await env.DB.batch(jobs); } catch (e) { if (!/UNIQUE/i.test(String(e))) throw e; }
   }
+  const due = await all(env, `SELECT id, text FROM todos WHERE done=0 AND sent=0 AND date||' '||time <= ? ORDER BY date, time LIMIT 20`, `${now.date} ${now.time}`); // my own reminders, once each
+  if (due.length) { const [open, subs] = await Promise.all([openCheques(env), all(env, 'SELECT endpoint FROM subs')]), badge = open.filter(c => c.due <= now.date).length; if (subs.length) await env.DB.batch(due.flatMap(x => [q(env, 'UPDATE todos SET sent=? WHERE id=? AND sent=0', ms, x.id), ...subs.map(u => q(env, 'INSERT INTO outbox (at, endpoint, payload, next_at) VALUES (?,?,?,?)', ms, u.endpoint, payload(env, { title: 'Reminder', body: x.text, go: 'home' }, origin, badge), ms))])); }
   await flush(env, ms);
   if (env.SHOP_KEY) try { // the shop link must never be able to hold up the owner's own alerts
     await shopStep(env, ms);
@@ -130,7 +150,7 @@ export async function tick(env, ms) {
   } catch (e) { console.error('shop', e.stack || String(e)); }
   if (env.SHOP_KEY) await flush(env, ms, 2);
   if (now.time === '03:00') await env.DB.batch([
-    q(env, `DELETE FROM outbox WHERE at<?`, ms - 30 * 86400000), q(env, 'DELETE FROM runs WHERE at<?', ms - 60 * 86400000),
+    q(env, `DELETE FROM outbox WHERE at<?`, ms - 30 * 86400000), q(env, 'DELETE FROM runs WHERE at<?', ms - 60 * 86400000), q(env, 'DELETE FROM todos WHERE done>0 AND done<?', ms - 90 * 86400000),
     q(env, 'DELETE FROM sessions WHERE created<?', ms - 366 * 86400000), ...tidyShop(env, ms), ...(await idle(env, ms)), ...tidyLock(env, ms),
   ]);
 }
@@ -267,23 +287,15 @@ async function api(req, env) {
   if ((m = p.match(/^cheques\/([0-9a-f-]{36})\/restore$/)) && M === 'POST') {
     await env.DB.batch([q(env, 'UPDATE cheques SET deleted=0 WHERE id=?', m[1]), log(env, m[1], 'Brought back')]); return json({ ok: true });
   }
-  if ((m = p.match(/^cheques\/([0-9a-f-]{36})\/status$/)) && M === 'POST') {
-    const c = await one(env, m[1]), b = await body(), to = b.status;
-    if (b.from && b.from !== c.status) throw new Bad('This cheque was changed on another device. The latest is now shown.', 409);
-    if (!NEXT[c.dir][c.status].includes(to)) throw new Bad(`A cheque that is "${STATUS[c.status].label}" cannot become "${STATUS[to]?.label || to}".`);
-    let gt = c.givenTo, gf = c.givenFor, go = c.givenOn, text = STATUS[to].label;
-    const today = localNow().date;
-    if (to === 'given') {
-      gt = String(b.givenTo || c.givenTo || '').trim().slice(0, 80); gf = ['supplier', 'expense', 'other'].includes(b.givenFor) ? b.givenFor : c.givenFor || 'other'; go = validDate(b.on) ? b.on : c.givenOn || today;
-      if (!gt) throw new Bad('Enter who you gave the cheque to.');
-      text = `Given to ${gt} (${gf === 'supplier' ? 'supplier payment' : gf === 'expense' ? 'expense' : 'other'})`;
-    } else if (to === 'hand') { gt = gf = go = ''; }
-    const closed = STATUS[to].open ? '' : validDate(b.on) ? b.on : today;
-    // the typed account balance follows your own cheques as they clear (and comes back if that is undone)
-    const move = c.dir === 'out' ? (c.status === 'cleared' ? c.amount : 0) - (to === 'cleared' ? c.amount : 0) : 0;
-    await env.DB.batch([...(move ? [q(env, 'UPDATE accounts SET balance=balance+? WHERE id=? AND balance IS NOT NULL', move, c.accountId)] : []), q(env, 'UPDATE cheques SET status=?, given_to=?, given_for=?, given_on=?, closed_on=?, updated=? WHERE id=?', to, gt, gf, go, closed, Date.now(), c.id), log(env, c.id, text)]);
-    return json({ ok: true });
+  if ((m = p.match(/^cheques\/([0-9a-f-]{36})\/status$/)) && M === 'POST') { await env.DB.batch(await toStatus(env, m[1], await body())); return json({ ok: true }); }
+  if (p === 'cheques/many' && M === 'POST') { // several cheques at once: all of them change, or none
+    const b = await body(), l = (Array.isArray(b.list) ? b.list : []).slice(0, 60), jobs = []; if (!l.length) throw new Bad('Choose at least one cheque.'); if (new Set(l.map(x => x.id)).size !== l.length) throw new Bad('Please try again.');
+    for (const x of l) { if (!/^[0-9a-f-]{36}$/.test(x.id)) throw new Bad('Please try again.'); jobs.push(...await toStatus(env, x.id, { ...x, status: b.status || x.status })); } await env.DB.batch(jobs); return json({ ok: true, n: l.length });
   }
+  // my own reminders
+  if (p === 'todos' && M === 'POST') { const b = await body(), r = checkTodo(b, localNow().date); if (r.error) throw new Bad(r.error); const x = r.row, id = /^[0-9a-f-]{36}$/.test(b.id) ? b.id : uid(); await q(env, `INSERT INTO todos (id,text,date,time,done,sent,created) VALUES (?1,?2,?3,?4,0,0,?5) ON CONFLICT(id) DO UPDATE SET text=?2, sent=CASE WHEN date=?3 AND time=?4 THEN sent ELSE 0 END, date=?3, time=?4, done=0`, id, x.text, x.date, x.time, Date.now()).run(); return json({ id }); }
+  if ((m = p.match(/^todos\/([0-9a-f-]{36})$/)) && M === 'PUT') { const b = await body(); await q(env, 'UPDATE todos SET done=? WHERE id=?', b.done ? Date.now() : 0, m[1]).run(); return json({ ok: true }); }
+  if (m && M === 'DELETE') { await q(env, 'DELETE FROM todos WHERE id=?', m[1]).run(); return json({ ok: true }); }
   // what the cheque reader has learned; shared by every phone that signs in
   if (p === 'brain' && M === 'GET') {
     const [l, d, n, head, marks] = await Promise.all([all(env, 'SELECT bank, v FROM layouts'), all(env, 'SELECT k, party FROM drawers'), q(env, 'SELECT COUNT(*) AS n FROM lessons').first('n'), getMeta(env, 'head'), getMeta(env, 'marks')]);
@@ -294,7 +306,7 @@ async function api(req, env) {
     const b = await body(), jobs = [], box = r => r && ['x', 'y', 'w', 'h'].every(k => Number.isFinite(r[k]) && Math.abs(r[k]) < 200) && r.w > 0 && r.h > 0 ? { x: +r.x.toFixed(2), y: +r.y.toFixed(2), w: +r.w.toFixed(2), h: +r.h.toFixed(2) } : null;
     if (/^\d{4}$/.test(b.bank) && box(b.layout?.date) && box(b.layout?.amount)) jobs.push(q(env, 'INSERT INTO layouts (bank,v) VALUES (?1,?2) ON CONFLICT(bank) DO UPDATE SET v=?2', b.bank, JSON.stringify({ date: box(b.layout.date), amount: box(b.layout.amount) })));
     if (/^[0-9a-f]{64}$/.test(b.drawer?.k) && String(b.drawer.party || '').trim()) jobs.push(q(env, 'INSERT INTO drawers (k,party) VALUES (?1,?2) ON CONFLICT(k) DO UPDATE SET party=?2', b.drawer.k, String(b.drawer.party).trim().slice(0, 80)));
-    for (const x of (Array.isArray(b.samples) ? b.samples : []).slice(0, 2)) if (/^[0-9se]{1,24}$/.test(x.label) && Number.isInteger(x.v) && Number.isInteger(x.t) && x.t > 0 && x.t <= 150 && x.k > 0 && x.k < 1000 && typeof x.f === 'string' && x.f.length === Math.ceil(x.t * 64 / 3) * 4 && /^[A-Za-z0-9+/]+={0,2}$/.test(x.f)) jobs.push(q(env, 'INSERT INTO lessons (v,label,t,k,f,at) VALUES (?,?,?,?,?,?)', x.v, x.label, x.t, x.k, x.f, Date.now()));
+    for (const x of (Array.isArray(b.samples) ? b.samples : []).slice(0, 2)) if (/^[0-9se]{1,24}$/.test(x.label) && Number.isInteger(x.v) && Number.isInteger(x.t) && x.t > 0 && x.t <= 150 && x.k > 0 && x.k < 1000 && typeof x.f === 'string' && [64, 80].some(d => x.f.length === Math.ceil(x.t * d / 3) * 4) && /^[A-Za-z0-9+/]+={0,2}$/.test(x.f)) jobs.push(q(env, 'INSERT INTO lessons (v,label,t,k,f,at) VALUES (?,?,?,?,?,?)', x.v, x.label, x.t, x.k, x.f, Date.now()));
     if (b.mark && typeof b.mark === 'object') { const m = (await getMeta(env, 'marks')) || []; m.push(['number', 'amount', 'due'].map(k => (b.mark[k] ? 1 : 0))); jobs.push(setMeta(env, 'marks', m.slice(-50))); }
     if (jobs.length) await env.DB.batch([...jobs, q(env, 'DELETE FROM lessons WHERE id <= (SELECT MAX(id) FROM lessons) - 400')]);
     return json({ ok: true });
