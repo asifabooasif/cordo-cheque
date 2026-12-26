@@ -1,10 +1,12 @@
 // CORDO Cheque :: index.js  The server: sign-in, cheques, optional Google reading, and the every-minute alert clock.
-import { cleanCheque, cleanSettings, DEFAULT_SETTINGS, NEXT, firstStatus, STATUS, localNow, mins, planAlerts, readScan, validDate, sameBank } from '../public/logic.js';
+import { cleanCheque, cleanSettings, DEFAULT_SETTINGS, NEXT, firstStatus, STATUS, localNow, mins, planAlerts, readScan, validDate, sameBank, fmtDate } from '../public/logic.js';
 import { newVapid, sendPush, allowedEndpoint } from './push.js';
 import { askGemini } from './scan.js';
 import { canAssist, hear, understand } from './assist.js';
 import { SHOP_SCHEMA, shopStep, shopData, shopNames, saveMe, shopAlerts, tidyShop } from './shop.js';
 
+import { checkEntry, goodPhone } from '../public/book.js';
+import { low } from '../public/shop.js';
 import { LOCK_SCHEMA, lockApi, lockRow, locked, seen, note, drop, dropAll, tidyLock, idle, device } from './lock.js';
 
 const SCHEMA = [
@@ -25,6 +27,8 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS lessons (id INTEGER PRIMARY KEY AUTOINCREMENT, v INTEGER NOT NULL, label TEXT NOT NULL, t INTEGER NOT NULL, k REAL NOT NULL, f TEXT NOT NULL, at INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS runs (slot TEXT PRIMARY KEY, at INTEGER NOT NULL, count INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, endpoint TEXT NOT NULL, payload TEXT NOT NULL, tries INTEGER NOT NULL DEFAULT 0, next_at INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'wait', info TEXT NOT NULL DEFAULT '')`,
+  `CREATE TABLE IF NOT EXISTS ledger (id TEXT PRIMARY KEY, kind TEXT NOT NULL, date TEXT NOT NULL, ref TEXT NOT NULL, amount INTEGER NOT NULL, how TEXT NOT NULL, note TEXT NOT NULL, created INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS people (k TEXT PRIMARY KEY, phone TEXT NOT NULL)`,
   ...SHOP_SCHEMA, ...LOCK_SCHEMA,
 ];
 let ready;
@@ -53,12 +57,12 @@ const one = async (env, id) => { const c = await q(env, `SELECT ${COLS} ${FROM} 
 const log = (env, id, text) => q(env, 'INSERT INTO events (cheque_id, at, text) VALUES (?,?,?)', id, Date.now(), text);
 
 async function state(env, sid) {
-  const [ch, ac, s, vapid, subs, beat, sent] = await Promise.all([
+  const [ch, ac, s, vapid, subs, beat, sent, ledger, folk] = await Promise.all([
     all(env, `SELECT ${COLS} ${FROM} WHERE c.deleted=0 ORDER BY c.due, c.created`), accounts(env), settings(env), getMeta(env, 'vapid'),
     all(env, 'SELECT substr(s.endpoint,-24) AS tail, s.device, s.created, s.ok_at AS okAt, (o.sid=?) AS mine FROM subs s LEFT JOIN sub_owner o ON o.endpoint=s.endpoint ORDER BY s.created DESC', sid), getMeta(env, 'beat'),
-    all(env, `SELECT at, payload, state FROM outbox ORDER BY id DESC LIMIT 15`),
+    all(env, `SELECT at, payload, state FROM outbox ORDER BY id DESC LIMIT 15`), all(env, 'SELECT id, kind, date, ref, amount, how, note, created FROM ledger ORDER BY date, created LIMIT 5000'), all(env, 'SELECT k, phone FROM people'),
   ]);
-  return { cheques: ch, accounts: ac, settings: s, pushKey: vapid.pub, devices: subs, beat, ai: !!env.GEMINI_API_KEY, talk: canAssist(env), shop: !!env.SHOP_KEY, now: localNow(),
+  return { ledger, people: folk, cheques: ch, accounts: ac, settings: s, pushKey: vapid.pub, devices: subs, beat, ai: !!env.GEMINI_API_KEY, talk: canAssist(env), shop: !!env.SHOP_KEY, now: localNow(),
     sent: sent.map(x => { const p = JSON.parse(x.payload).notification; return { at: x.at, title: p.title, state: x.state }; }) };
 }
 
@@ -302,6 +306,17 @@ async function api(req, env) {
   }
   if (p === 'brain' && M === 'DELETE') { await env.DB.batch([q(env, 'DELETE FROM layouts'), q(env, 'DELETE FROM drawers'), q(env, 'DELETE FROM lessons'), q(env, `DELETE FROM meta WHERE k IN ('head','marks')`)]); return json({ ok: true }); }
 
+  // my bills to the shop, and payments that came without a cheque
+  if (p === 'ledger' && M === 'POST') {
+    const b = await body(), r = checkEntry(b, localNow().date); if (r.error) throw new Bad(r.error); const x = r.row, id = x.kind === 'start' ? 'start' : /^[0-9a-f-]{36}$/.test(b.id) ? b.id : uid();
+    if (x.kind === 'bill' && x.ref && !b.again) { const d = await q(env, `SELECT date FROM ledger WHERE kind='bill' AND id<>? AND LOWER(ref)=LOWER(?)`, id, x.ref).first(); if (d) return json({ error: `Bill ${x.ref} is already there, dated ${fmtDate(d.date, true)}.`, duplicate: true }, 409); }
+    await q(env, `INSERT INTO ledger (id,kind,date,ref,amount,how,note,created) VALUES (?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT(id) DO UPDATE SET date=?3, ref=?4, amount=?5, how=?6, note=?7`, id, x.kind, x.date, x.ref, x.amount, x.how, x.note, Date.now()).run(); return json({ id });
+  }
+  if ((m = p.match(/^ledger\/([0-9a-f-]{36})$/)) && M === 'DELETE') { await q(env, 'DELETE FROM ledger WHERE id=?', m[1]).run(); return json({ ok: true }); }
+  if (p === 'people' && M === 'PUT') { // a phone number for someone who has my cheques
+    const b = await body(), k = low(b.name).slice(0, 80), ph = String(b.phone || '').replace(/[\s()-]/g, ''); if (!k) throw new Bad('Enter the name.'); if (ph && !goodPhone(ph)) throw new Bad('That phone number does not look right.');
+    await (ph ? q(env, 'INSERT INTO people (k, phone) VALUES (?1,?2) ON CONFLICT(k) DO UPDATE SET phone=?2', k, ph) : q(env, 'DELETE FROM people WHERE k=?', k)).run(); return json({ ok: true });
+  }
   if (p === 'accounts' && M === 'POST') {
     const b = await body(), name = String(b.name || '').trim().slice(0, 40), bank = String(b.bank || '').trim().slice(0, 60), last4 = String(b.last4 || '').replace(/\D/g, '').slice(-4);
     if (!name || !bank) throw new Bad('Enter a name and the bank.');

@@ -1,7 +1,7 @@
 // CORDO Cheque :: shop.js (server)  Reads the shop's cheque manager. It only ever reads: no line here writes to the shop.
 // The key is a view-only Google key kept in Cloudflare as SHOP_KEY. It never reaches the phone.
 import { localNow, addDays, mins, fmtMoney, fmtDate } from '../public/logic.js';
-import { changes, isMine, low, model, compare } from '../public/shop.js';
+import { changes, isMine, low, digits, model, compare } from '../public/shop.js';
 
 export const SHOP_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS shop_docs (col TEXT NOT NULL, id TEXT NOT NULL, st TEXT NOT NULL, bank TEXT NOT NULL, amt INTEGER NOT NULL, due TEXT NOT NULL, who TEXT NOT NULL, nm TEXT NOT NULL, seen INTEGER NOT NULL, j TEXT NOT NULL, PRIMARY KEY (col, id)) WITHOUT ROWID`,
@@ -63,13 +63,20 @@ export const COLS = {
 const NAMES = Object.keys(COLS);
 const pack = (col, d) => { const id = d.name.split('/').pop(), f = {}; for (const k in d.fields || {}) f[k] = val(d.fields[k]); const r = COLS[col][1](f); r.j.id = id; return { id, st: '', bank: '', amt: 0, due: '', who: '', nm: '', ...r }; };
 
+/** When a cheque I already passed on is touched, the alert says who to call. */
+async function withWho(env, list) { // list: [{ n, title, body, ... }] where n is the cheque's number at the shop
+  if (!list.some(x => x.tell)) return list; const held = (await env.DB.prepare(`SELECT number, given_to AS who FROM cheques WHERE deleted=0 AND dir='in' AND status='given'`).all()).results;
+  for (const x of list) if (x.tell) { const g = held.find(c => digits(c.number) && digits(c.number) === digits(x.n)); if (g) x.body += ` You gave it to ${g.who}. Call them.`; } return list;
+}
+const TELL = /\|(?:hold|bounced|stopped|cancelled|void|date|gone)/;
 async function keep(env, col, rows, run, me, quiet, now) { // save one page, and note what changed on my own cheques
   if (!rows.length) return;
   const jobs = [];
   if (col === 'cheques' && me && !quiet) {
     const mine = rows.filter(r => isMine(r.j, me)); if (mine.length) {
-      const old = new Map((await q(env, `SELECT id, j FROM shop_docs WHERE col='cheques' AND id IN (SELECT value FROM json_each(?))`, JSON.stringify(mine.map(r => r.id))).all()).results.map(x => [x.id, JSON.parse(x.j)])), T = localNow(now).date;
-      for (const r of mine) { const a = old.get(r.id); if (!a && r.j.d < addDays(T, -7)) continue; for (const n of changes(a, r.j, me.hide)) jobs.push(q(env, 'INSERT OR IGNORE INTO shop_news (at,k,title,body,cid) VALUES (?,?,?,?,?)', now, n.k, n.title, n.body, n.id)); }
+      const old = new Map((await q(env, `SELECT id, j FROM shop_docs WHERE col='cheques' AND id IN (SELECT value FROM json_each(?))`, JSON.stringify(mine.map(r => r.id))).all()).results.map(x => [x.id, JSON.parse(x.j)])), T = localNow(now).date, news = [];
+      for (const r of mine) { const a = old.get(r.id); if (!a && r.j.d < addDays(T, -7)) continue; for (const n of changes(a, r.j, me.hide)) news.push({ ...n, n: r.j.n, tell: TELL.test(n.k) }); }
+      for (const n of await withWho(env, news)) jobs.push(q(env, 'INSERT OR IGNORE INTO shop_news (at,k,title,body,cid) VALUES (?,?,?,?,?)', now, n.k, n.title, n.body, n.id));
     }
   }
   jobs.push(q(env, `INSERT INTO shop_docs (col,id,st,bank,amt,due,who,nm,seen,j) SELECT ?1, json_extract(value,'$.id'), json_extract(value,'$.st'), json_extract(value,'$.bank'), json_extract(value,'$.amt'), json_extract(value,'$.due'), json_extract(value,'$.who'), json_extract(value,'$.nm'), ?2, json_extract(value,'$.j') FROM json_each(?3) WHERE 1 ON CONFLICT(col,id) DO UPDATE SET st=excluded.st, bank=excluded.bank, amt=excluded.amt, due=excluded.due, who=excluded.who, nm=excluded.nm, seen=excluded.seen, j=excluded.j`, col, run, JSON.stringify(rows)));
@@ -97,7 +104,7 @@ export async function shopStep(env, now, force) {
         query(env, k, { from: [{ collectionId: 'lk' }], select: { fields: [{ fieldPath: 'planning' }, { fieldPath: 'business' }] }, limit: 5 }), ...NAMES.map(c => query(env, k, { from: [{ collectionId: 'lk_' + c }], select: { fields: COLS[c][0].map(fieldPath => ({ fieldPath })) }, ...since('updatedAt') }))]);
       const dead = gone.map(d => ({ c: val(d.fields?.collection), id: val(d.fields?.recordId) })).filter(x => NAMES.includes(x.c));
       if (dead.length) {
-        if (me) for (const r of (await q(env, `SELECT j FROM shop_docs WHERE col='cheques' AND id IN (SELECT value FROM json_each(?))`, JSON.stringify(dead.filter(x => x.c === 'cheques').map(x => x.id))).all()).results) { const c = JSON.parse(r.j); if (isMine(c, me) && !['draft', 'cleared', 'settled', 'cancelled', 'void'].includes(c.s)) await q(env, 'INSERT OR IGNORE INTO shop_news (at,k,title,body,cid) VALUES (?,?,?,?,?)', now, c.id + '|gone', 'Shop: cheque deleted', `The shop deleted cheque ${c.n || 'with no number'}${me.hide ? '' : ` for ${fmtMoney(c.a)}`}, dated ${fmtDate(c.d, true)}.`, c.id).run(); }
+        if (me) for (const r of (await q(env, `SELECT j FROM shop_docs WHERE col='cheques' AND id IN (SELECT value FROM json_each(?))`, JSON.stringify(dead.filter(x => x.c === 'cheques').map(x => x.id))).all()).results) { const c = JSON.parse(r.j); if (isMine(c, me) && !['draft', 'cleared', 'settled', 'cancelled', 'void'].includes(c.s)) { const [x] = await withWho(env, [{ n: c.n, tell: true, body: `The shop deleted cheque ${c.n || 'with no number'}${me.hide ? '' : ` for ${fmtMoney(c.a)}`}, dated ${fmtDate(c.d, true)}.` }]); await q(env, 'INSERT OR IGNORE INTO shop_news (at,k,title,body,cid) VALUES (?,?,?,?,?)', now, c.id + '|gone', 'Shop: cheque deleted', x.body, c.id).run(); } }
         await q(env, `DELETE FROM shop_docs WHERE (col || '/' || id) IN (SELECT value FROM json_each(?))`, JSON.stringify(dead.map(x => `${x.c}/${x.id}`))).run();
       }
       for (let i = 0; i < NAMES.length; i++) await keep(env, NAMES[i], got[i].map(d => pack(NAMES[i], d)), now, me, false, now);
