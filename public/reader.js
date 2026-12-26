@@ -50,6 +50,16 @@ export function fits(name, lp, T, text) { // log-probability of exactly this tex
   for (let t = 1; t < T; t++) { const u = new Float64Array(S); for (let s = 0; s < S; s++) { let a = v[s]; if (s > 0) a = ladd(a, v[s - 1]); if (s > 1 && s % 2 && L[s] !== L[s - 2]) a = ladd(a, v[s - 2]); u[s] = a + lp[t * n + L[s]]; } v = u; }
   return ladd(v[S - 1], v[S - 2]);
 }
+// Every real date in the allowed time, scored in one walk: dates that begin the same share the work.
+let tree = null; function dateTree(today) {
+  if (tree?.today === today) return tree; const root = { kids: {} }, list = []; for (let i = -200; i <= 800; i++) { const v = addDays(today, i), dm = v.slice(8) + v.slice(5, 7), k = list.push(v) - 1; for (const [t, long] of [[dm + v.slice(0, 4), 1], [dm + v.slice(2, 4), 0]]) { let q = root; for (const c of t) q = q.kids[c] ||= { kids: {} }; (q.end ||= []).push([k, long]); } } return (tree = { today, root, list });
+}
+export function dateFits(lp, T, today) { // -> [date, log-probability] for each, the same numbers as fits(), much faster
+  const { classes, n } = model('hand'), B = n - 1, { root, list } = dateTree(today), P = new Float64Array(T * n); let off = 0; for (let t = 0; t < T; t++) { let m = -1e9; for (let k = 0; k < n; k++) if (lp[t * n + k] > m) m = lp[t * n + k]; off += m; for (let k = 0; k < n; k++) P[t * n + k] = Math.exp(lp[t * n + k] - m); }
+  const A = Array.from({ length: 9 }, () => new Float64Array(T)), Z = Array.from({ length: 9 }, () => new Float64Array(T)), long = new Float64Array(list.length), short = new Float64Array(list.length); let q = 1; for (let t = 0; t < T; t++) Z[0][t] = q *= P[t * n + B];
+  const walk = (node, d, last) => { for (const c in node.kids) { const kid = node.kids[c], k = classes.indexOf(c), a = A[d], z = Z[d], a2 = A[d + 1], z2 = Z[d + 1], same = c === last; let x = P[k] * (d ? 0 : 1), y = 0; a2[0] = x; z2[0] = 0; for (let t = 1; t < T; t++) { const nx = P[t * n + k] * (x + z[t - 1] + (same ? 0 : a[t - 1])), ny = P[t * n + B] * (y + x); a2[t] = x = nx; z2[t] = y = ny; } if (kid.end) for (const [i, l] of kid.end) (l ? long : short)[i] = x + y; walk(kid, d + 1, c); } };
+  walk(root, 0, ''); return list.map((v, i) => [v, off + Math.log(long[i] + short[i] * Math.exp(-2) + 1e-320)]);
+}
 export function align(name, lp, T, text) { // which step belongs to which letter (needed for learning and for the ruler)
   const { classes, n } = model(name), B = n - 1, L = []; for (const c of text) { L.push(B, classes.indexOf(c)); } L.push(B); const S = L.length; if (S > 2 * T + 1 || L.includes(-1)) return null;
   let v = new Float64Array(S).fill(-Infinity); const back = new Int8Array(S * T); v[0] = lp[L[0]]; if (S > 1) v[1] = lp[L[1]];
@@ -70,9 +80,9 @@ export function toInk(rgba, w, h) { // paper = 0, ink = up to 1, whatever the li
   return { ink, w, h };
 }
 const at = (I, x, y) => { if (x < 0 || y < 0 || x >= I.w - 1 || y >= I.h - 1) return 0; const a = x | 0, b = y | 0, u = x - a, v = y - b, i = b * I.w + a, k = I.ink; return (k[i] * (1 - u) + k[i + 1] * u) * (1 - v) + (k[i + I.w] * (1 - u) + k[i + I.w + 1] * u) * v; };
-function warp(I, x0, y0, ang, step, W, H) { // rotated cut-out; averages 4 points when shrinking
-  const c = Math.cos(ang) * step, s = Math.sin(ang) * step, o = new Float32Array(W * H), k = step > 1.15 ? .25 : 0;
-  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const px = x0 + c * x - s * y, py = y0 + s * x + c * y; o[y * W + x] = k ? (at(I, px - k * step, py - k * step) + at(I, px + k * step, py - k * step) + at(I, px - k * step, py + k * step) + at(I, px + k * step, py + k * step)) / 4 : at(I, px, py); }
+function warp(I, x0, y0, ang, step, W, H, lean = 0) { // rotated cut-out; averages 4 points when shrinking. lean: on a bent cheque the lines climb but the letters stay upright
+  const c = Math.cos(ang) * step, s = Math.sin(ang) * step, C = Math.cos(ang - lean) * step, S = Math.sin(ang - lean) * step, o = new Float32Array(W * H), k = step > 1.15 ? .25 : 0;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const px = x0 + c * x - S * y, py = y0 + s * x + C * y; o[y * W + x] = k ? (at(I, px - k * step, py - k * step) + at(I, px + k * step, py - k * step) + at(I, px - k * step, py + k * step) + at(I, px + k * step, py + k * step)) / 4 : at(I, px, py); }
   return o;
 }
 function stretch(o, q = .985) { const s = Float32Array.from(o).sort(), hi = Math.max(.12, s[Math.min(s.length - 1, Math.floor(s.length * q))]), lo = s[Math.floor(s.length * .5)]; for (let i = 0; i < o.length; i++) o[i] = Math.min(1, Math.max(0, (o[i] - lo - .04) / (hi - lo - .02) * .95)); return o; }
@@ -127,6 +137,7 @@ export const guess = (w, h, flat) => (flat ? { date: { x: w * 0.639, y: h * 0.28
 
 // moves a roughly placed frame onto the printed box near it (a tilted photo shifts it, and fingers are not exact)
 export function snap(I, r) {
+  if (Math.abs(r.lean || 0) > .05) return r;
   const S = 40, step = r.h / S, my = 30, mx = 44, H = S + 2 * my, W = Math.round(r.w / step) + 2 * mx; if (W > 1400) return r; const c = Math.cos(r.ang), s = Math.sin(r.ang), ox = r.x - c * mx * step + s * my * step, oy = r.y - s * mx * step - c * my * step, o = warp(I, ox, oy, r.ang, step, W, H);
   const all = Float32Array.from(o).sort(), cut = Math.max(.1, all[Math.floor(all.length * .5)] + .09), dark = (x, y) => x >= 0 && x < W && y >= 0 && y < H && o[y * W + x] > cut, xa = mx + 24, xb = W - mx - 24, hl = [];
   for (let y = 1; y < H - 1; y++) for (let d = -14; d <= 14; d += 2) { let n = 0, t = 0, clear = 0; for (let x = xa; x < xb; x += 3) { const Y = Math.round(y + d * ((x - W / 2) / W)); t++; if (dark(x, Y)) { n++; if (!dark(x, Y - 4) || !dark(x, Y + 4)) clear++; } } if (clear / t > .62) hl.push({ y, d, c: clear / t }); }
@@ -137,7 +148,7 @@ export function snap(I, r) {
   const l = bx ? bx.l : mx, wd = bx ? bx.r - bx.l : w, tl = a.y + d * ((l - W / 2) / W), ang = r.ang + Math.atan(d / W); return { x: ox + (c * l - s * tl) * step, y: oy + (s * l + c * tl) * step, w: wd * step, h: (b.y - a.y) * step, ang, framed: pair && !!bx };
 }
 export function boxStrip(I, r, kind) { // cut out the box, take away its printed lines, bring the writing to a standard size
-  const px = .12 * r.h, H = 72, step = (r.h * 1.24) / H, W = Math.min(900, Math.round((r.w + 2 * px) / step)), c = Math.cos(r.ang), s = Math.sin(r.ang), o = warp(I, r.x - c * px + s * px, r.y - s * px - c * px, r.ang, step, W, H); stretch(o, .97);
+  const px = .12 * r.h, H = 72, step = (r.h * 1.24) / H, W = Math.min(900, Math.round((r.w + 2 * px) / step)), c = Math.cos(r.ang), s = Math.sin(r.ang), ln = r.lean || 0, C = Math.cos(r.ang - ln), S = Math.sin(r.ang - ln), o = warp(I, r.x - c * px + S * px, r.y - s * px - C * px, r.ang, step, W, H, ln); stretch(o, .97);
   const b = new Uint8Array(W * H); for (let i = 0; i < b.length; i++) b[i] = o[i] > .38 ? 1 : 0;
   const wipe = (x, y) => { o[y * W + x] = 0; b[y * W + x] = 0; }, kill = [];
   // printed frame and date-cell lines: straight, may be slightly tilted
@@ -156,27 +167,45 @@ export function boxStrip(I, r, kind) { // cut out the box, take away its printed
   const keep = bl.filter(q => q.cy > cy - dh * 1.1 && q.cy < cy + dh * 1.2 && (q.h > dh * .12 || q.w > dh * .12)), x0 = Math.min(...keep.map(q => q.x0)), x1 = Math.max(...keep.map(q => q.x1));
   const J = { ink: o, w: W, h: H }, make = k => { const W2 = Math.min(560, Math.ceil((x1 - x0) / k) + 14); return { px: stretch(warp(J, x0 - 7 * k, cy - 16 * k, 0, k, W2, 32), .985), W: W2 }; };
   const len = x1 - x0, k1 = Math.max(dh / 17, len / 385), k2 = Math.max(dh / 23, len / 520); // long writing is made smaller, never cut off
-  return { ...make(k1), zoom: make(k2) }; // the same writing twice: normal and closer, for small joined zeros
+  return { ...make(k1), zoom: make(k2), cutL: x0 <= e + 1, cutR: x1 >= W - e - 2 }; // the same writing twice: normal and closer, for small joined zeros
 }
 export function amountOf(s) { // 's' = , . -   'e' = / =
   const m = /^s?(\d+(?:s\d+)*)(?:[es]*)$/.exec(s); if (!m) { const z = /^(\d+(?:s\d+)*)e+(\d\d)$/.exec(s); return z ? amountOf(z[1] + 's' + z[2]) : null; }
   const g = m[1].split('s'); let cents = 0; if (g.length > 1 && g[g.length - 1].length === 2 && !(g.length > 2 && g.slice(1, -1).every(x => x.length === 2))) cents = +g.pop();
-  if (g.length > 1 && (g[0].length > 3 || g[g.length - 1].length !== 3 || g.slice(1, -1).some(x => x.length !== 3 && x.length !== 2))) return null;
+  if (g.length > 1 && (g[0].length > (g.length === 2 ? 5 : 3) || g[g.length - 1].length !== 3 || g.slice(1, -1).some(x => x.length !== 3 && x.length !== 2))) return null;
   const n = +g.join(''); return n > 0 && n < 1e10 && !(g[0][0] === '0') ? n * 100 + cents : null;
 }
 export function dateOf(s, today) { const d = s.replace(/[se]/g, ''); if (d.length !== 8 && d.length !== 6) return ''; const y = d.length === 8 ? d.slice(4) : '20' + d.slice(4), r = `${y}-${d.slice(2, 4)}-${d.slice(0, 2)}`; return validDate(r) && r >= addDays(today, -200) && r <= addDays(today, 800) ? r : ''; }
 export function readBox(I, r0, kind, head, today, byHand) {
   let r = snap(I, r0); if (byHand && !r.framed && kind === 'amount') { const g = r.h * .35, c = Math.cos(r.ang), s = Math.sin(r.ang); r = { ...r, x: r.x - c * g, y: r.y - s * g, w: r.w + 2 * g }; } // a finger-placed frame may touch the first digit
-  const strip = boxStrip(I, r, kind); if (!strip) return { value: null, p: 0, strip: null, box: r };
-  const cap = r.framed ? 1 : .9; // without the whole printed frame, part of the writing could be cut off: always ask the owner to check
+  let strip = boxStrip(I, r, kind); if (!strip) return { value: null, p: 0, strip: null, box: r };
+  let open = false; if (kind === 'amount' && !r.framed) for (let n = 0; n < 3 && (strip.cutL || strip.cutR); n++) { // the writing runs past the edge: follow it, so no digit is lost
+    const g = r.h * .8, L = strip.cutL ? g : 0, q = { ...r, x: r.x - Math.cos(r.ang) * L, y: r.y - Math.sin(r.ang) * L, w: r.w + L + (strip.cutR ? g : 0) }, s = q.w < r.h * 11 && boxStrip(I, q, kind); if (!s) break; r = { ...q, framed: false }; strip = s; open = strip.cutL || strip.cutR; }
+  const cap = r.framed ? 1 : open ? .6 : .9; // without the whole printed frame, part of the writing could be cut off: always ask the owner to check
   const looks = [strip, strip.zoom].map(q => { const ft = features('hand', q), lp = scores('hand', ft, head); return { T: ft.T, lp, top: beam('hand', lp, ft.T, kind === 'date' ? 12 : 60) }; }), sums = new Map(), raw = looks[0].top[0].s;
   if (kind === 'date') { // compare the writing with every real date in the allowed time, instead of guessing digit by digit
-    let loose = Infinity; for (const { T, lp, top } of looks) { let hi = -Infinity; const list = []; for (let i = -200; i <= 800; i++) { const v = addDays(today, i), t = v.slice(8) + v.slice(5, 7) + v.slice(0, 4), l = ladd(fits('hand', lp, T, t), fits('hand', lp, T, t.slice(0, 4) + t.slice(6)) - 2); list.push([v, l]); if (l > hi) hi = l; }
+    let loose = Infinity; for (const { T, lp, top } of looks) { const list = dateFits(lp, T, today); let hi = -Infinity; for (const q of list) if (q[1] > hi) hi = q[1];
       const gap = Math.log(top[0].p + 1e-30) - hi, trust = Math.exp(-Math.max(0, gap - 3) / 4); if (gap < loose) loose = gap; let sum = 0; for (const q of list) sum += Math.exp(q[1] - hi); for (const [v, l] of list) sums.set(v, (sums.get(v) || 0) + Math.exp(l - hi) / sum * trust / 2); } // gap: how far the best date is from what the writing says freely
-    let value = null, p = 0; for (const [v, q] of sums) if (q > p) { p = q; value = v; } return loose > 16 ? { value: null, p: 0, raw, strip, box: r } : { value, p: Math.min(p, cap), raw, strip, box: r };
+    let value = null, p = 0; for (const [v, q] of sums) if (q > p) { p = q; value = v; } const odds = loose > 16 ? [] : [...sums].filter(q => q[1] > .002).sort((a, b) => b[1] - a[1]).slice(0, 12); return loose > 16 ? { value: null, p: 0, raw, strip, box: r, odds, cap } : { value, p: Math.min(p, cap), raw, strip, box: r, odds, cap };
   }
   for (const { top } of looks) { let all = 0; for (const q of top) all += q.p; for (const q of top) { const v = amountOf(q.s); if (v) { const e = sums.get(v) || { p: 0, s: q.s }; e.p += q.p / all / 2; sums.set(v, e); } } }
-  let best = null; for (const [value, e] of sums) if (!best || e.p > best.p) best = { value, ...e }; return best ? { value: best.value, p: Math.min(cap, best.p * (best.value < 10000 ? .2 : 1)), raw, text: best.s, strip, box: r } : { value: null, p: 0, raw, strip, box: r };
+  const odds = [...sums].map(([v, e]) => [v, e.p]).filter(q => q[1] > .002).sort((a, b) => b[1] - a[1]).slice(0, 12); let best = null; for (const [value, e] of sums) if (!best || e.p > best.p) best = { value, ...e }; return best ? { odds, cap, value: best.value, p: Math.min(cap, best.p * (best.value < 10000 ? .2 : 1)), raw, text: best.s, strip, box: r } : { value: null, p: 0, raw, strip, box: r, odds, cap };
+}
+/** Several looks at the same writing -> one answer. A blur or a shadow spoils one look, seldom all of them. */
+export function fuse(looks) { // [{ odds, cap, ... }] of one box; the first one is the main look
+  const a = looks.filter(x => x?.odds?.length); if (!a.length) return looks[0]; const sum = new Map(); for (const x of a) for (const [v, p] of x.odds) sum.set(v, (sum.get(v) || 0) + p / a.length); let value = null, p = 0; for (const [v, q] of sum) if (q > p) { p = q; value = v; }
+  const votes = a.filter(x => x.value === value), best = votes.sort((x, y) => y.p - x.p)[0] || a[0]; return { ...best, value, p: Math.min(p, Math.max(...a.map(x => x.cap ?? 1))), odds: [...sum].sort((x, y) => y[1] - x[1]).slice(0, 12), looks: a.length, votes: votes.length };
+}
+/** Does the writing in the box allow this known answer? 0 = exactly what it says; a large number = it says something else. */
+export function apart(read, kind, value, head) {
+  if (!read?.strip || !value) return null; let gap = Infinity; for (const q of [read.strip, read.strip.zoom].filter(Boolean)) { const ft = features('hand', q), lp = scores('hand', ft, head), top = Math.log(beam('hand', lp, ft.T, 12)[0].p + 1e-30); let best = -Infinity; for (const t of labelFor(kind, value)) best = Math.max(best, fits('hand', lp, ft.T, t)); gap = Math.min(gap, top - best); } return Math.max(0, gap);
+}
+/** cands: the shop's own records [{ id, n, a, d }]. Finds the one this cheque must be, and says whether the writing agrees. */
+export function knownAs(res, cands, head) {
+  const M = res.micr, num = M?.number; if (!num || !cands?.length) return null; const z = s => String(s || '').replace(/\D/g, '').replace(/^0+/, ''), look = c => ({ id: c.id, amount: apart(res.amount, 'amount', c.a, head), date: apart(res.date, 'date', c.d, head) }), ok = v => v !== null && v < 5, same = cands.filter(c => z(c.n) === z(num));
+  if (same.length === 1 && M.p > .5) return { ...look(same[0]), n: same[0].n, exact: true };
+  if (same.length !== 1 && M.p < .97) { const near = cands.filter(c => { const a = String(c.n).replace(/\D/g, '').padStart(6, '0'), b = num.padStart(6, '0'); return a.length === b.length && [...a].filter((x, i) => x !== b[i]).length === 1; }).map(c => ({ ...look(c), n: c.n })).filter(c => ok(c.amount) && ok(c.date)); if (near.length === 1) return { ...near[0], exact: false }; } // one digit unsure, but the amount and the date both fit only this cheque
+  return null;
 }
 
 // looks for printed frames on the right side of the cheque and tries to read a date and an amount in each
@@ -284,28 +313,33 @@ export function flatten(rgba, w, h, q, W = 2300) { // cuts out the four corners 
 }
 
 // ---------- the row of 8 printed date squares, the same on every bank's cheque ----------
-export function findDate(I, M, head, today) { // looks on the right side above the bank line, also tilted
+export function findDate(I, M, head, today, bent = false) { // looks on the right side above the bank line, also tilted
   const k = 15 / M.ch, W = Math.round(I.w * k), H = Math.round(I.h * k); if (W < 300 || W > 2600) return null; const J = shrink(I, W, H), hor = new Float32Array(W * H), ver = new Float32Array(W * H), one = v => Math.min(1, Math.max(0, (v - .014) / .045)); // faint and strong lines count the same
   for (let y = 4; y < H - 4; y++) for (let x = 4; x < W - 4; x++) { const i = y * W + x, v = J.ink[i]; hor[i] = one(v - Math.max(J.ink[i - 3 * W], J.ink[i + 3 * W])); ver[i] = one(v - Math.max(J.ink[i - 3], J.ink[i + 3])); }
   const A = new Float32Array(W * H), B = new Float32Array(W * H); for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) { const i = y * W + x; A[i] = Math.max(hor[i], hor[i - W], hor[i + W]); B[i] = Math.max(ver[i], ver[i - 1], ver[i + 1]); }
   const c0 = Math.cos(M.ang), s0 = Math.sin(M.ang), cx = (M.x + (c0 * 30 + s0 * 21.5) * M.ch) * k, cy = (M.y + (s0 * 30 - c0 * 21.5) * M.ch) * k; // middle of the usual place
-  const shape = (a, w, h) => { const c = Math.cos(a), s = Math.sin(a), off = (u, v) => Math.round(s * u * w + c * v * h) * W + Math.round(c * u * w - s * v * h), T = [], U = [], V = [], N = [], Q = [-.38, -.19, 0, .19, .38]; for (let i = 0; i < 24; i++) { const u = (i + .5) / 24 - .5; T.push(off(u, -.5)); U.push(off(u, .5)); } for (let i = 0; i <= 8; i++) V.push(Q.map(q => off(i / 8 - .5, q))); for (let i = 0; i < 8; i++) for (const q of [-.3, 0, .3]) N.push(off((i + .5) / 8 - .5, q)); const O = [off(-.56, -.5), off(-.56, .5), off(.56, -.5), off(.56, .5), off(-.59, -.5), off(-.59, .5), off(.59, -.5), off(.59, .5)]; return { a, w, h, T, U, V, N, O, rx: w * .62 + 4, ry: Math.abs(s) * w * .62 + h }; };
+  const shape = (a, w, h, ln = 0) => { const c = Math.cos(a), s = Math.sin(a), C = Math.cos(a - ln), Q0 = Math.sin(a - ln), off = (u, v) => Math.round(s * u * w + C * v * h) * W + Math.round(c * u * w - Q0 * v * h), T = [], U = [], V = [], N = [], Q = [-.38, -.19, 0, .19, .38]; for (let i = 0; i < 24; i++) { const u = (i + .5) / 24 - .5; T.push(off(u, -.5)); U.push(off(u, .5)); } for (let i = 0; i <= 8; i++) V.push(Q.map(q => off(i / 8 - .5, q))); for (let i = 0; i < 8; i++) for (const q of [-.3, 0, .3]) N.push(off((i + .5) / 8 - .5, q)); const O = [off(-.56, -.5), off(-.56, .5), off(.56, -.5), off(.56, .5), off(-.59, -.5), off(-.59, .5), off(.59, -.5), off(.59, .5)]; return { a, ln, w, h, T, U, V, N, O, rx: w * .62 + 4, ry: Math.abs(s) * w * .62 + h }; };
   const score = (S, x, y) => { x = Math.round(x); y = Math.round(y); if (x < S.rx || y < S.ry * .3 || x > W - S.rx || y > H - S.ry) return 0; const o = y * W + x, L = W * H, g = (F, i) => { const j = o + i; return j < 0 || j >= L ? 0 : F[j]; }; let t = 0, b = 0; for (let i = 1; i < 24; i += 4) { t += g(A, S.T[i]); b += g(A, S.U[i]); } if (t < 1.8 && b < 1.8) return 0; t = 0; b = 0; for (const i of S.T) t += g(A, i); for (const i of S.U) b += g(A, i); t /= 24; b /= 24; const hi = Math.max(t, b), lo = Math.min(t, b); if (hi < .45) return 0; let v = 0, bad = 0; for (const q of S.V) { let n = 0; for (const i of q) n += g(B, i); n /= 5; v += n; if (n < .5) bad++; } v /= 9; let m = 0; for (const i of S.N) m += g(B, i); m /= S.N.length; let e = 0; for (const i of S.O) e += g(A, i); return hi * .3 + lo * .5 + v * 1.1 - bad * .07 - m * .5 - e / 8 * .35; };
-  const list = [], shapes = []; for (const w of [178, 192, 207, 223, 240, 259, 279]) for (let d = -24; d <= 14; d += 2) shapes.push(shape(M.ang + d * Math.PI / 180, w, w / 7.2));
-  for (let x = cx - 180; x <= cx + 200; x += 3) for (let y = cy - 190; y <= cy + 80; y += 2) { let b = null; for (const S of shapes) { const v = score(S, x, y); if (v > .55 && (!b || v > b.v)) b = { v, x, y, a: S.a, w: S.w, h: S.h }; } if (b) list.push(b); }
+  const list = [], shapes = []; for (const w of bent ? [207, 223, 240, 259, 279, 300, 322] : [178, 192, 207, 223, 240, 259, 279]) if (!bent) for (let d = -24; d <= 14; d += 2) shapes.push(shape(M.ang + d * Math.PI / 180, w, w / 7.2)); else for (const d of [-34, -31, -28, -25, -22, -19, -16, -13, -10, 10, 13, 16, 19]) for (const f of [.55, 1]) shapes.push(shape(M.ang + d * Math.PI / 180, w, w / 6.6, d * Math.PI / 180 * f));
+  for (let x = cx - 180; x <= cx + 200; x += 3) for (let y = cy - (bent ? 260 : 190); y <= cy + (bent ? 130 : 80); y += 2) { let b = null; for (const S of shapes) { const v = score(S, x, y); if (v > .55 && (!b || v > b.v)) b = { v, x, y, a: S.a, ln: S.ln, w: S.w, h: S.h }; } if (b) list.push(b); }
   list.sort((p, q) => q.v - p.v); const top = []; for (const c of list) { if (top.length >= 5) break; if (!top.some(t => Math.abs(t.x - c.x) < 14 && Math.abs(t.y - c.y) < 9)) top.push(c); }
-  let best = null; for (const t of top) { let b = t; for (const f of [2, 1]) for (let n = 0; n < 2; n++) { const o = b; for (const da of [-f * .008, 0, f * .008]) for (const dw of [-f * 3, 0, f * 3]) for (const dh of [-f, 0, f]) { const S = shape(o.a + da, o.w + dw, o.h + dh); for (const dx of [-f, 0, f]) for (const dy of [-f, 0, f]) { const v = score(S, o.x + dx, o.y + dy); if (v > b.v) b = { x: o.x + dx, y: o.y + dy, a: S.a, w: S.w, h: S.h, v }; } } }
-    const { x, y, a, w, h, v } = b, c = Math.cos(a), s = Math.sin(a), box = { x: (x - c * w / 2 + s * h / 2) / k, y: (y - s * w / 2 - c * h / 2) / k, w: w / k, h: h / k, ang: a, v, framed: v > 1.1 }, r = readBox(I, box, 'date', head, today), z = (r.value ? r.p * .5 : 0) + v; if (!best || z > best.z) best = { ...box, z, read: r, maps: { A, B, W, H, k } }; if (r.value && r.p > .9 && v > 1) break; }
+  let best = null; for (const t of top) { let b = t; for (const f of [2, 1]) for (let n = 0; n < 2; n++) { const o = b; for (const da of [-f * .008, 0, f * .008]) for (const dw of [-f * 3, 0, f * 3]) for (const dh of [-f, 0, f]) { const S = shape(o.a + da, o.w + dw, o.h + dh, o.ln); for (const dx of [-f, 0, f]) for (const dy of [-f, 0, f]) { const v = score(S, o.x + dx, o.y + dy); if (v > b.v) b = { x: o.x + dx, y: o.y + dy, a: S.a, ln: S.ln, w: S.w, h: S.h, v }; } } }
+    const { x, y, a, ln, w, h, v } = b, c = Math.cos(a), s = Math.sin(a), C = Math.cos(a - ln), S = Math.sin(a - ln), place = n => ({ x: (x + c * w * n / 8 - c * w / 2 + S * h / 2) / k, y: (y + s * w * n / 8 - s * w / 2 - C * h / 2) / k, w: w / k, h: h / k, ang: a, lean: ln, v, framed: v > 1.1 }); let box = place(0), r = readBox(I, box, 'date', head, today); if (r.p < .9) for (const n of [-1, 1, -2, 2]) { const q = place(n), t = readBox(I, q, 'date', head, today); if (t.value && t.p > r.p + .15) { r = t; box = q; } if (r.p > .9) break; } // the caption beside the squares can look like one more square
+    const z = (r.value ? r.p * .5 : 0) + v; if (!best || z > best.z) best = { ...box, z, read: r, maps: { A, B, W, H, k } }; if (r.value && r.p > .9 && v > 1) break; }
   return best;
 }
 
 // the amount box stands under the date squares; its printed frame is used when there is one
 export function findAmount(I, M, D, head, today) {
-  const { A, B, W, H, k } = D.maps, w0 = D.w * k, h0 = D.h * k, a0 = (D.ang + M.ang) / 2, c = Math.cos(D.ang), s = Math.sin(D.ang), g = (F, x, y) => { x = Math.round(x); y = Math.round(y); return x < 0 || y < 0 || x >= W || y >= H ? 0 : F[y * W + x]; };
-  const box = (u, v, w, h, a) => { const x = D.x * k + c * u * w0 - s * v * h0, y = D.y * k + s * u * w0 + c * v * h0; return { x, y, w: w * w0, h: h * h0, ang: a }; }, sc = b => { const C = Math.cos(b.ang), S = Math.sin(b.ang), P = (F, u, v) => g(F, b.x + C * u * b.w - S * v * b.h, b.y + S * u * b.w + C * v * b.h); const q = [0, 0, 0, 0]; for (let i = 0; i < 20; i++) { const f = (i + .5) / 20; q[0] += P(A, f, 0); q[1] += P(A, f, 1); if (i % 2) { q[2] += P(B, 0, f) * 2; q[3] += P(B, 1, f) * 2; } } return (q[0] + q[1] + q[2] + q[3]) / 80 + Math.min(q[2], q[3]) / 20 + Math.min(q[0], q[1]) / 40; };
-  let best = null; for (let da = -8; da <= 8; da += 2) for (let w = .94; w < 1.24; w += .05) for (let h = 1.25; h < 2.25; h += .16) for (let u = -.2; u <= .12; u += .02) for (let v = 2.4; v <= 5.2; v += .14) { const b = box(u, v, w, h, a0 + da * Math.PI / 180), z = sc(b); if (!best || z > best.z) best = { ...b, z }; }
-  const ok = best && best.z > 1.5; if (ok) { for (const f of [2, 1]) for (const dx of [-f, 0, f]) for (const dy of [-f, 0, f]) for (const dw of [-f, 0, f]) for (const dh of [-f, 0, f]) { const b = { ...best, x: best.x + dx, y: best.y + dy, w: best.w + dw, h: best.h + dh }, z = sc(b); if (z > best.z) best = { ...b, z }; } }
-  const b = ok ? best : box(-.091, 3.75, 1.035, 1.9, a0), r = { x: b.x / k, y: b.y / k, w: b.w / k, h: b.h / k, ang: b.ang }; return { ...r, z: best?.z || 0, read: readBox(I, r, 'amount', head, today, !ok) };
+  const { A, B, W, H, k } = D.maps, w0 = D.w * k, h0 = D.h * k, ln = D.lean || 0, a0 = ln ? M.ang + (D.ang - M.ang) * .8 : (D.ang + M.ang) / 2, c = Math.cos(D.ang), s = Math.sin(D.ang), dC = Math.cos(D.ang - ln), dS = Math.sin(D.ang - ln), g = (F, x, y) => { x = Math.round(x); y = Math.round(y); return x < 0 || y < 0 || x >= W || y >= H ? 0 : F[y * W + x]; };
+  const box = (u, v, w, h, a) => { const x = D.x * k + c * u * w0 - dS * v * h0, y = D.y * k + s * u * w0 + dC * v * h0; return { x, y, w: w * w0, h: h * h0, ang: a }; }, sc = (b, A = D.maps.A, B = D.maps.B) => { const C = Math.cos(b.ang), S = Math.sin(b.ang), P = (F, u, v) => g(F, b.x + C * u * b.w - S * v * b.h, b.y + S * u * b.w + C * v * b.h); const q = [0, 0, 0, 0]; for (let i = 0; i < 20; i++) { const f = (i + .5) / 20; q[0] += P(A, f, 0); q[1] += P(A, f, 1); if (i % 2) { q[2] += P(B, 0, f) * 2; q[3] += P(B, 1, f) * 2; } } return (q[0] + q[1] + q[2] + q[3]) / 80 + Math.min(q[2], q[3]) / 20 + Math.min(q[0], q[1]) / 40; };
+  // first a rough look with thickened lines, so nothing falls between two steps; then the best few places are fitted exactly
+  const fat = (F, dx, dy) => { const o = new Float32Array(W * H); for (let y = 2; y < H - 2; y++) for (let x = 2; x < W - 2; x++) { let m = 0; for (let i = -2; i <= 2; i++) { const v = F[(y + i * dy) * W + x + i * dx]; if (v > m) m = v; } o[y * W + x] = m; } return o; }, FA = fat(A, 0, 1), FB = fat(B, 1, 0), list = [];
+  for (let da = -6; da <= 6; da += 2) for (let w = .94; w < 1.24; w += .05) for (let h = 1.2; h < 2.25; h += .13) for (let u = -.2; u <= .12; u += .02) for (let v = 2.4; v <= 5.2; v += .13) { const b = box(u, v, w, h, a0 + da * Math.PI / 180), z = sc(b, FA, FB); if (z > 1.5) list.push({ ...b, z }); }
+  list.sort((p, q) => q.z - p.z); const top = []; for (const b of list) { if (top.length >= 10) break; if (!top.some(t => Math.abs(t.x - b.x) + Math.abs(t.y - b.y) + Math.abs(t.w - b.w) * .5 + Math.abs(t.h - b.h) < 9)) top.push(b); }
+  let best = null; for (let b of top) { b = { ...b, z: sc(b) }; for (const f of [3, 2, 1, 1]) { let c = b; for (const da of [-.008 * f, 0, .008 * f]) for (const dy of [-f, 0, f]) for (const dh of [-f, 0, f]) for (const dx of [-f, 0, f]) for (const dw of [-f, 0, f]) { const q = { x: b.x + dx, y: b.y + dy, w: b.w + dw, h: b.h + dh, ang: b.ang + da }, z = sc(q); if (z > c.z) c = { ...q, z }; } b = c; } if (!best || b.z > best.z) best = b; if (best.z > 2.3) break; }
+  const ok = best && best.z > (ln ? 1.9 : 1.5); if (ok) { for (const f of [2, 1]) for (const dx of [-f, 0, f]) for (const dy of [-f, 0, f]) for (const dw of [-f, 0, f]) for (const dh of [-f, 0, f]) { const b = { ...best, x: best.x + dx, y: best.y + dy, w: best.w + dw, h: best.h + dh }, z = sc(b); if (z > best.z) best = { ...b, z }; } }
+  const b = ok ? best : box(-.091, 3.75, 1.035, 1.9, a0), r = { x: b.x / k, y: b.y / k, w: b.w / k, h: b.h / k, ang: b.ang, lean: ok ? 0 : ln * .8 }; return { ...r, z: best?.z || 0, read: readBox(I, r, 'amount', head, today, !ok) };
 }
 
 // ---------- the whole cheque ----------
@@ -318,8 +352,11 @@ export function readCheque(rgba, w, h, brain, today, flat, seen) { // brain {lay
   const res = { I, micr: M, known: !!lay, box: { date: lay?.date ? toWorld(M, lay.date) : g.date, amount: lay?.amount ? toWorld(M, lay.amount) : g.amount } };
   for (const k of ['date', 'amount']) res[k] = readBox(I, res.box[k], k, head, today);
   if (!lay || res.date.p < .5 || res.amount.p < .5) { const f = findBoxes(I, M?.ang || 0, head, today, M?.bank ? M : null, lay || COMMON); for (const k of ['date', 'amount']) if (f[k] && (!lay || f[k].v.p > res[k].p + .15)) { res[k] = f[k].v; res.moved = !!lay; } }
-  if (flat && M?.bank && !(res.date.p > .9 && res.amount.p > .85 && lay)) { const D = findDate(I, M, head, today); if (D && (D.v > 1.1 || D.read.p > .5)) { // the date squares were found: trust them more than the usual places
-    if (D.read.value && (D.read.p > res.date.p || !lay)) res.date = D.read; else if (!(res.date.p > .5)) res.date = D.read; const Q = findAmount(I, M, D, head, today); if (Q.read.p > res.amount.p + .05 || !lay) res.amount = Q.read; if (!res.amount.box) res.amount.box = Q; res.found = true; if (Math.abs(D.ang - M.ang) < .06) res.moved = true; } }
+  if (flat && M?.bank && !(res.date.p > .9 && res.amount.p > .85 && lay && res.amount.box?.framed)) { let D = findDate(I, M, head, today); if (seen && seen !== M && !(D?.read.p > .9 && D.v > 1.4)) { const E = findDate(I, seen, head, today); if (E && (!D || E.z > D.z)) D = E; } // the second measuring stick sometimes fits better
+    if (!D || D.v < 1.2 || (D.read.p < .3 && D.v < 1.5)) for (const m of [M, { ...M, ang: 0, ch: w / ((SIZE.r - SIZE.l) * (1 + PAD.l + PAD.r)) }]) { // measured on this cheque, and as it should be on a flat one
+      const E = findDate(I, m, head, today, true); if (E && (E.v > 1.05 || (E.v > .6 && E.read.p > .6)) && (!D || E.z > D.z + .1)) D = { ...E, stick: m }; if (D?.stick && D.read.p > .85) break; } // a bent cheque
+    if (D && (D.v > 1.1 || D.read.p > .5)) { // the date squares were found: trust them more than the usual places
+    if (D.read.value && (D.read.p > res.date.p || !lay)) res.date = D.read; else if (!(res.date.p > .5)) res.date = D.read; const Q = findAmount(I, D.stick || M, D, head, today); const real = q => !!q.box?.framed; if (!lay || D.stick || (real(Q.read) && !real(res.amount) && Q.read.value) || (Q.read.p > res.amount.p + .05 && real(Q.read) >= real(res.amount))) res.amount = Q.read; if (!res.amount.box) res.amount.box = Q; res.found = true; if (Math.abs(D.ang - M.ang) < .06 && !D.stick) res.moved = true; } }
   for (const k of ['date', 'amount']) if (res[k].box) res.box[k] = res[k].box;
   if (flat && !res.found && Math.abs(M?.ang || 0) > .1) { const z = guess(w, h, true); for (const k of ['date', 'amount']) if (res[k].p < .5) res.box[k] = z[k]; } return res;
 }
@@ -328,6 +365,10 @@ export function readCheque(rgba, w, h, brain, today, flat, seen) { // brain {lay
 export function scanJob(j) {
   if (j.op === 'find') return locate(j.data, j.w, j.h, j.max || 3, !!j.quick);
   const side = (q, a, b) => Math.hypot((q[a][0] - q[b][0]) * j.w, (q[a][1] - q[b][1]) * j.h), one = (q, F) => { const o = flatten(j.data, j.w, j.h, q), M = onFlat(F, o), res = readCheque(o.data, o.w, o.h, j.brain, j.today, true, M); if (res.micr) delete res.micr.path; delete res.box.date?.maps; return { flat: { data: o.data, w: o.w, h: o.h }, res }; };
+  if (j.op === 'again') { // another camera picture of the same cheque: only the odds are needed
+    const F = locate(j.data, j.w, j.h, 1, false)[0]; if (!F || F.number !== j.number) return null; const { res } = one(F.q, F), slim = x => x && { value: x.value, p: x.p, odds: x.odds, cap: x.cap, strip: x.strip, raw: x.raw }; return { date: slim(res.date), amount: slim(res.amount), p: res.micr?.number === j.number ? res.micr.p : 0 };
+  }
+  if (j.op === 'known') return knownAs(j.res, j.cands, j.head?.v === VERSION ? j.head : null);
   let q = j.q; if (j.found) return one(q, j.found); if (side(q, 0, 1) < side(q, 1, 2)) q = [...q.slice(1), q[0]]; // corners placed by hand: the cheque may stand on its side or upside down
   const a = one(q); if (a.res.micr?.bank) return a; const b = one([q[2], q[3], q[0], q[1]]); return b.res.micr?.bank ? b : a;
 }
