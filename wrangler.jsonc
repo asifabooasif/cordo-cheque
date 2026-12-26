@@ -7,6 +7,8 @@
   "assets": { "directory": "./public", "binding": "ASSETS", "not_found_handling": "single-page-application", "run_worker_first": ["/api/*"] },
   "ai": { "binding": "AI" },
   "d1_databases": [{ "binding": "DB", "database_name": "cordo-cheque" }],
+  // the database lives in Western Europe: run beside it, so a screen needs one long trip and not ten
+  "placement": { "region": "gcp:europe-west1" },
   "triggers": { "crons": ["* * * * *"] },
   "observability": { "enabled": true }
 }
