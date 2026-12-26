@@ -89,5 +89,5 @@ export function makeBook({ S, $, esc, money, ic, note, api, toast, busy, render,
     s_kphone: async f => { const p = one(f.dataset.k); await api('people', 'PUT', { name: p.name, phone: f.elements.phone.value }); await load(); person(f.dataset.k); toast('Phone number saved'); },
   };
   const talk = t => { const r = B.askBook(t, acc(), folk(), !!(shop.ready() && K.raw.me)); return r && { text: r.text, book: r.go }; };
-  return { V, A, F, trouble, account, card, people, mineSeg, listSeg, countSwitch, give, homeNote, talk, entry, startForm, acc, reset: () => { V.mine = V.list = 'cheques'; V.all = false; } };
+  return { calls: () => calls().map(p => ({ k: p.k, name: p.name, phone: p.phone, why: `${p.call[0].w.why}, cheque ${p.call[0].c.number}`, msg: p.call.map(x => x.w.msg).join('\n\n') })), folk, reach, V, A, F, trouble, account, card, people, mineSeg, listSeg, countSwitch, give, homeNote, talk, entry, startForm, acc, reset: () => { V.mine = V.list = 'cheques'; V.all = false; } };
 }
