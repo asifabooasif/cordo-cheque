@@ -80,7 +80,7 @@ async function state(env, sid) {
     all(env, 'SELECT substr(s.endpoint,-24) AS tail, s.device, s.created, s.ok_at AS okAt, (o.sid=?) AS mine FROM subs s LEFT JOIN sub_owner o ON o.endpoint=s.endpoint ORDER BY s.created DESC', sid), getMeta(env, 'beat'),
     all(env, `SELECT at, payload, state FROM outbox ORDER BY id DESC LIMIT 15`), all(env, 'SELECT id, kind, date, ref, amount, how, note, created FROM ledger ORDER BY date, created LIMIT 5000'), all(env, 'SELECT k, phone FROM people'), all(env, `SELECT id, text, date, time, done FROM todos WHERE done=0 OR done>? ORDER BY date, time LIMIT 300`, Date.now() - 7 * 86400000),
   ]);
-  return { ledger, people: folk, todos, cheques: ch, accounts: ac, settings: s, pushKey: vapid.pub, devices: subs, beat, ai: !!env.GEMINI_API_KEY, talk: canAssist(env), shop: !!env.SHOP_KEY, now: localNow(),
+  return { ledger, people: folk, todos, cheques: ch, accounts: ac, settings: s, pushKey: vapid.pub, devices: subs, beat, alive: !!beat && Date.now() - beat < 600000, ai: !!env.GEMINI_API_KEY, talk: canAssist(env), shop: !!env.SHOP_KEY, now: localNow(),
     sent: sent.map(x => { const p = JSON.parse(x.payload).notification; return { at: x.at, title: p.title, state: x.state }; }) };
 }
 
@@ -355,6 +355,7 @@ async function api(req, env) {
     if (!allowedEndpoint(b.endpoint, env) || !/^[\w-]{80,100}$/.test(b.p256dh) || !/^[\w-]{20,30}$/.test(b.auth)) throw new Bad('This device could not be added for alerts.');
     await env.DB.batch([
       ...(b.old && b.old !== b.endpoint ? [q(env, 'DELETE FROM subs WHERE endpoint=?', String(b.old))] : []),
+      q(env, 'DELETE FROM subs WHERE endpoint<>?1 AND endpoint IN (SELECT endpoint FROM sub_owner WHERE sid=?2)', b.endpoint, sid), // one phone, one address: no double alerts
       q(env, 'INSERT INTO subs (endpoint,p256dh,auth,device,created) VALUES (?1,?2,?3,?4,?5) ON CONFLICT(endpoint) DO UPDATE SET p256dh=?2, auth=?3, device=?4', b.endpoint, b.p256dh, b.auth, String(b.device || 'Phone').slice(0, 40), Date.now()),
       q(env, 'INSERT INTO sub_owner (endpoint, sid) VALUES (?1,?2) ON CONFLICT(endpoint) DO UPDATE SET sid=?2', b.endpoint, sid), setMeta(env, 'origin', url.origin)]);
     return json({ ok: true });
