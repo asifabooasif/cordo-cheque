@@ -19,6 +19,8 @@ export const GUIDE = [
   ['add new type hand enter manually manual write received', 'To add a cheque by hand, open Cheques and tap Type one in. Or just tell me, for example: add a cheque from City Shoe Shop, 1 lakh 25 thousand, due 5 January.'],
   ['own my issued wrote write account', 'For a cheque you write yourself, choose I wrote it, and pick your bank account. I will remind you to keep the money ready.'],
   ['give given pass supplier expense someone hand over endorse', 'To give a cheque to someone, open it and tap Give to someone. Or tell me: give cheque 4521 to Leather House. I keep reminding you, because it can still come back.'],
+  ['bill bills account owe owes still shop balance statement goods supplied', 'To see what the shop still owes you, open Shop, To me, then Account. Add each bill you give the shop. Its cheques are taken away by themselves. For cash or a bank transfer, tap Got a payment.'],
+  ['who has people person holding phone call whatsapp', 'Open Cheques, then People, to see everyone who has your cheques. If the shop stops or holds one of them, it tells you who to call.'],
   ['returned bounced bounce dishonoured return', 'If a cheque bounces, open it and tap Returned, or tell me its number and say returned. You can deposit it again or settle it in cash later.'],
   ['cleared clear passed finish finished done close status mark', 'When the money has moved, mark the cheque as cleared. Its reminders stop. You can tell me: mark cheque 4521 as cleared.'],
   ['settled settle cash', 'If someone pays you cash instead of the cheque, mark it as settled in cash.'],

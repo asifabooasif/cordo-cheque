@@ -7,6 +7,8 @@ import * as A1 from './assistant.js';
 import * as Talk from './talk.js';
 import { makeShop, TABS, NAV as SNAV, TITLES, ICONS } from './shopui.js';
 import { aboutShop } from './shop.js';
+import { makeBook, BOOK_ICONS } from './bookui.js';
+import * as B1 from './book.js';
 
 const $ = s => document.querySelector(s), app = $('#app'), sheet = $('#sheet'), scanBox = $('#scan');
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -24,7 +26,7 @@ const P = {
   scan: '<path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2M4 12h16"/>', cal: '<rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M8 3v4M16 3v4"/>',
   mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>', light: '<path d="M13 3 5 14h6l-1 7 8-11h-6z"/>', bell: '<path d="M6 16V11a6 6 0 1 1 12 0v5l1.5 2h-15zM10 21h4"/>', x: '<path d="M6 6l12 12M18 6 6 18"/>', warn: '<path d="M12 4 2.8 19.5h18.4zM12 10v4M12 17v.2"/>', ok: '<path d="m5 13 4 4L19 7"/>', left: '<path d="m15 5-7 7 7 7"/>', right: '<path d="m9 5 7 7-7 7"/>',
 };
-Object.assign(P, ICONS);
+Object.assign(P, ICONS, BOOK_ICONS);
 const ic = n => `<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${P[n]}</svg>`;
 const note = (kind, icon, html) => `<div class="note ${kind}">${ic(icon)}<div class="x">${html}</div></div>`;
 
@@ -213,10 +215,10 @@ function home() {
   const t = today(), all = S.d.cheques, open = all.filter(L.isOpen), lateL = open.filter(late), next = open.filter(c => !late(c)), ret = all.filter(c => c.status === 'returned');
   const wk = next.filter(c => c.due <= L.addDays(t, 7)), cin = wk.filter(c => c.dir === 'in' && c.status !== 'given'), cout = wk.filter(c => c.dir === 'out');
   let h = `<div class="top"><div><h1>Cheques</h1><p class="mut">${L.fmtDate(t, true)}</p></div>${S.sub || S.off ? '' : `<button class="chip on" data-a="on">${ic('bell')}Turn on alerts</button>`}</div>${shop.sw('home')}<div class="stack" style="margin-top:14px">`;
-  h += shop.homeNote() + shortNotes();
+  h += shop.homeNote(); h += book.homeNote() + shortNotes();
   if (!all.length) return h + `<div class="card empty"><h2>Scan your first cheque</h2><p>Point the camera at a cheque. The app reads the number, amount and date, and reminds you ${S.d.settings.days.length ? `from ${S.d.settings.days[0]} days before` : 'before it is due'}.</p><button class="btn" data-a="scan">${ic('scan')}Scan a cheque</button><button class="btn soft" data-a="photo" style="margin-top:10px">${ic('photo')}Choose a photo</button><button class="link" data-a="type" style="margin-top:8px">Type it instead</button></div></div>`;
   const hero = next[0];
-  if (hero) h += `<button class="leaf" data-a="open" data-id="${hero.id}"><span class="t"><span>Next: due ${L.whenText(hero.due, t)}</span><span>${L.fmtDate(hero.due)}</span></span><span class="a n" style="display:block">${money(hero.amount)}</span><span class="p" style="display:block">${hero.dir === 'out' ? 'You pay ' + esc(hero.party) : hero.status === 'given' ? `${esc(hero.party)}, given to ${esc(hero.givenTo)}` : 'From ' + esc(hero.party)}</span><span class="m"><span class="n">${esc(hero.number)}</span><span>${esc(hero.dir === 'out' ? hero.accountName : hero.bank)}</span></span></button>`;
+  if (hero) h += `<button class="leaf" data-a="open" data-id="${hero.id}"><span class="t"><span>Next: ${hero.due < t ? '' : 'due '}${L.whenText(hero.due, t)}</span><span>${L.fmtDate(hero.due)}</span></span><span class="a n" style="display:block">${money(hero.amount)}</span><span class="p" style="display:block">${hero.dir === 'out' ? 'You pay ' + esc(hero.party) : hero.status === 'given' ? `${esc(hero.party)}, given to ${esc(hero.givenTo)}` : 'From ' + esc(hero.party)}</span><span class="m"><span class="n">${esc(hero.number)}</span><span>${esc(hero.dir === 'out' ? hero.accountName : hero.bank)}</span></span></button>`;
   h += `<div class="tot"><div class="card"><span class="sm mut">Coming in, 7 days</span><b class="n cin">${money(sum(cin))}</b><span class="sm mut">${cin.length} received</span></div><div class="card"><span class="sm mut">Going out, 7 days</span><b class="n cout">${money(sum(cout))}</b><span class="sm mut">${cout.length} of my own</span></div></div></div>`;
   const sec = (title, a, extra = '') => (a.length ? `<div class="sec"><h2>${title}</h2><span class="sm mut n">${extra}</span></div>${listOf(a)}` : '');
   h += sec('Did these clear?', lateL, 'Swipe left if cleared') + sec('Returned, still to settle', ret, money(sum(ret)));
@@ -235,8 +237,8 @@ function found() {
   return S.view === 'done' && !q ? a.reverse() : a;
 }
 const results = () => { const a = found(); return a.length ? `<div class="sec"><span class="sm mut">${a.length} cheque${a.length > 1 ? 's' : ''}</span><span class="sm b n">${[['in', 'In'], ['out', 'Out']].map(([d, t]) => { const x = a.filter(c => c.dir === d); return x.length ? `<span class="c${d}">${t} ${money(sum(x))}</span>` : ''; }).filter(Boolean).join(' &nbsp; ')}</span></div>${listOf(a)}` : `<div class="empty"><h2>${S.q ? 'No cheque matches' : 'Nothing here'}</h2><p>${S.q ? 'Try a name, cheque number or amount.' : 'Cheques will show here when they reach this step.'}</p></div>`; };
-const cheques = () => `<div class="top"><h1>Cheques</h1><button class="link" data-a="type">Type one in</button></div><input class="inp" type="search" id="q" placeholder="Name, number or amount" aria-label="Search cheques" value="${esc(S.q)}">
-  <div class="scroll" style="margin-top:12px">${Object.entries(VIEWS).map(([k, v]) => `<button class="chip ${S.view === k && !S.q ? 'on' : ''}" data-a="view" data-v="${k}">${v[0]}<span class="n">${S.d.cheques.filter(v[1]).length}</span></button>`).join('')}</div><div id="res">${results()}</div>`;
+const cheques = () => { const top = '<div class="top"><h1>Cheques</h1><button class="link" data-a="type">Type one in</button></div>'; return book.V.list === 'people' ? book.people(top) : `${top}${book.listSeg()}<input class="inp" type="search" id="q" placeholder="Name, number or amount" aria-label="Search cheques" value="${esc(S.q)}">
+  <div class="scroll" style="margin-top:12px">${Object.entries(VIEWS).map(([k, v]) => `<button class="chip ${S.view === k && !S.q ? 'on' : ''}" data-a="view" data-v="${k}">${v[0]}<span class="n">${S.d.cheques.filter(v[1]).length}</span></button>`).join('')}</div><div id="res">${results()}</div>`; };
 
 // ---------- calendar ----------
 function calendar() {
@@ -325,7 +327,7 @@ function openCheque(id) {
     <div class="card"><p class="mut">${c.dir === 'out' ? 'To' : 'From'} <b style="color:var(--ink)">${esc(c.party)}</b></p><p class="n" style="font-size:32px;font-weight:700;letter-spacing:-.025em;margin:2px 0 6px;overflow-wrap:anywhere">${money(c.amount, false)}</p><p class="b ${late(c) || c.status === 'returned' ? 'cbad' : ''}">${open ? `${c.due < t ? '' : 'Due '}${L.whenText(c.due, t)}, ${L.fmtDate(c.due, true)}` : `${L.STATUS[c.status].label}${c.closedOn ? ' on ' + L.fmtDate(c.closedOn, true) : ''}`}</p></div>
     ${why ? note('', 'warn', `The bank is closed that day (${esc(why)}). It opens on <b>${L.fmtDate(L.bankDay(c.due, S.d.settings.holidays))}</b>.`) : ''}
     ${c.acPayee && c.status === 'given' ? note('', 'warn', `This cheque is crossed <b>A/C Payee Only</b>, so ${esc(c.givenTo)} may not be able to bank it.`) : ''}
-    ${shop.shopSide(c)}${main}
+    ${book.trouble(c) ? '' : shop.shopSide(c)}${book.give(c)}${main}
     <div class="card"><dl class="dl" style="margin:0"><dt>Cheque number</dt><dd class="n">${esc(c.number)}</dd><dt>Bank</dt><dd>${esc(c.dir === 'out' ? `${c.accountName} (${c.bank})` : [c.bank, c.branch].filter(Boolean).join(', ') || 'Not entered')}</dd><dt>Status</dt><dd>${L.STATUS[c.status].label}</dd>${!open ? `<dt>Cheque date</dt><dd>${L.fmtDate(c.due, true)}</dd>` : ''}${c.givenTo ? `<dt>Given to</dt><dd>${esc(c.givenTo)}, ${{ supplier: 'supplier payment', expense: 'expense', other: 'other' }[c.givenFor]}${c.givenOn ? ', ' + L.fmtDate(c.givenOn) : ''}</dd>` : ''}${c.received ? `<dt>${c.dir === 'out' ? 'Written on' : 'Received on'}</dt><dd>${L.fmtDate(c.received, true)}</dd>` : ''}${c.acPayee ? '<dt>Crossing</dt><dd>A/C Payee Only</dd>' : ''}${c.note ? `<dt>Note</dt><dd>${esc(c.note)}</dd>` : ''}</dl></div>
     ${open ? `<div class="card" style="padding:4px 16px">${sw('mute:' + id, !c.muted, 'Alerts for this cheque')}</div>` : ''}
     <div class="card" id="hist" hidden></div>
@@ -657,7 +659,7 @@ async function obey(alts, deep = 0) {
   try {
     if (S.ask) { const y = understand(A1.strip(text), { ...vctx(), asking: true }); if (y.do === 'yes' || y.do === 'no') return await act(y, text); S.ask = null; }
     let best = null; for (const a of alts) { const x = decide(a); if (x && (!best || x.p > best.p)) best = x; if (best?.p === 2) break; }
-    if (best) { if (best.shop) { S.memo.one = null; S.memo.list = []; const x = best.shop; return answer(esc(x.text), `<div class="row" style="margin:12px 0 0"><button class="btn soft" data-a="s_show" data-t="s_${x.shop}" data-id="${esc(x.one || '')}">Show me</button></div>`); } if (best.say) return reply(best.say); if (deep && ['time', 'day', 'hide', 'mute'].includes(best.act.do)) return ask(`Do you want me to ${text.replace(/[.?]$/, '')}?`, () => act(best.act, text)); return await act(best.act, text); }
+    if (best) { if (best.book) { S.memo.one = null; S.memo.list = []; return answer(esc(best.text), `<div class="row" style="margin:12px 0 0"><button class="btn soft" data-a="k_show" data-v="${best.book}">Show me</button></div>`); } if (best.shop) { S.memo.one = null; S.memo.list = []; const x = best.shop; return answer(esc(x.text), `<div class="row" style="margin:12px 0 0"><button class="btn soft" data-a="s_show" data-t="s_${x.shop}" data-id="${esc(x.one || '')}">Show me</button></div>`); } if (best.say) return reply(best.say); if (deep && ['time', 'day', 'hide', 'mute'].includes(best.act.do)) return ask(`Do you want me to ${text.replace(/[.?]$/, '')}?`, () => act(best.act, text)); return await act(best.act, text); }
     if (!deep && S.d.talk && text.trim().split(/\s+/).length > 1) { const me = ++vt; mood('think'); let r = null; try { r = await api('assist', 'POST', { text, before: S.memo.text || '' }); } catch (e) { if (e.status === 401) return start(); if (e.status === 429) return answer(esc(e.message)); } if (me !== vt) return; if (r?.command) return obey([r.command], 1); if (r?.say) return answer(esc(r.say)); }
     return answer('Sorry, I did not understand that. Say it another way, or try one of these.', examples(), 'Sorry, I did not understand that. Please say it another way.');
   } catch (e) { if (e.status === 401) return start(); answer(esc(e.message)); }
@@ -667,6 +669,8 @@ function decide(text) { // a question to answer, or something to do
   if (S.pend) { const p = S.pend; S.pend = null; const c = ref || (p.list.length && A1.refer(t.replace(/ $/, ' one '), { list: p.list.map(c => c.id) }, cx)); if (c && p.list.includes(c)) return { act: { ...p, list: [c] }, p: 2 }; }
   if (ref && / (?:open|show(?: me)?|see) (?:it|that|this|the cheque)(?: cheque)? /.test(t) && !A1.isQuestion(t)) return { act: { do: 'open', list: [ref] }, p: 2 };
   if (/^ (?:open|show|show me|go to|take me to|switch to) (?:the |my )?(?:shop|shop side|shop app|shop screen|cheque manager|shop summary) $/.test(t)) return { act: { do: 'shop' }, p: 2 }; if (inShop() && / (?:my app|my cheques|own cheques) /.test(t) && !A1.isQuestion(t)) return { act: { do: 'tab', tab: 'home' }, p: 2 };
+  const nb = !S.form && B1.heardEntry(t); if (nb) return { act: { do: 'bill', ...nb }, p: 2 };
+  if (!S.form) { const b = book.talk(t); if (b) return { ...b, p: 2 }; }
   const who = matchName(t, cx.names), bare = who ? t.replace(L.tidyName(who), ' ') : t, said = aboutShop(bare); if (!S.form && (said || (inShop() && !/ (?:my app|my cheques) /.test(t) && A1.isQuestion(t))) && !/^ (?:add|mark|give|delete|edit|scan|remind|save|call|deposit|undo|turn|send) /.test(t) && !(said && A1.guide(t) && /^ (?:how (?:do|can|to)|what is the) /.test(t) && / (?:connect|link|pin|key|lock) /.test(t))) { const r = shop.talk(bare, A1.period(bare, cx.today), said); if (r) return { shop: r, p: 2 }; }
   const a = understand(t, cx), does = CHANGE.has(a.do) && !(a.list && !a.list.length && !a.number); if (S.form && ['fill', 'dir', 'save', 'close'].includes(a.do)) return { act: a, p: 2 }; if (does && !A1.isQuestion(t)) return { act: a, p: 2 };
   const q = A1.think(text, cx, S.memo); if (q) return { say: q, p: 2 }; if (does || a.do === 'close' || CHANGE.has(a.do)) return { act: a, p: 1 }; return null;
@@ -683,6 +687,7 @@ async function act(r, heard) {
     case 'undo': if (!S.undo) return answer('There is nothing to undo.'); { const u = S.undo; S.undo = null; $('#toast').classList.remove('on'); await u(); return answer('Undone.'); }
     case 'close': if (sheet.open) { closeSheet(); return answer('Closed. Anything else?'); } hands = false; return answer('OK.', '', '', { end: true });
     case 'tab': if (sheet.open) closeSheet(); if (S.tab !== r.tab) goTab(r.tab); return answer({ cal: 'Here is your calendar.', set: 'Here are your alerts and accounts.', home: 'Here is the home screen.', list: 'Here are your cheques.' }[r.tab]);
+    case 'bill': if (!S.d.shop || !(S.d.ledger || []).some(x => x.kind === 'start')) return answer('First start the shop account, under Shop, To me, Account. Then I can add it.'); hands = false; closeVoice(); book.entry(r.kind, r.x); return;
     case 'shop': if (sheet.open) closeSheet(); if (!inShop()) goTab('s_over'); if (!S.d.shop) return answer('The shop section is coming soon.'); if (!shop.ready()) { await wait(900); if (!shop.ready()) return answer(shop.K.lock ? 'Here is the shop. Enter your PIN to open it.' : 'Here is the shop. I am still reading it.'); } return answer(esc(shop.talk(' shop summary ', null, true).text));
     case 'scan': closeVoice(); if (sheet.open) closeSheet(); S.viaVoice = true; if (!store.get('cq_quiet')) Talk.say('Point at the cheque.', { voice: store.get('cq_voice') }); return openScan(true);
     case 'list': if (sheet.open) closeSheet(); S.tab = 'list'; S.q = r.q || ''; if (r.view) S.view = r.view; render(); return answer('Here they are.');
@@ -748,14 +753,15 @@ addEventListener('popstate', () => { if (S.d && S.tab !== 'home') { S.tab = 'hom
 addEventListener('beforeinstallprompt', e => { e.preventDefault(); S.bip = e; if (S.guide) installGuide(); });
 addEventListener('appinstalled', () => { S.bip = null; S.done = true; if (S.guide) installGuide(); });
 const byId = id => S.d.cheques.find(c => c.id === id);
-const shop = makeShop({ S, $, esc, money, ic, note, api, toast, busy, render: () => render(), goTab, openSheet, closeSheet, chequeForm, setStatus, load, derive, hex, today, listOf, keep: (k, v) => G.save(k, v), kept: k => G.read(k) });
+const shop = makeShop({ S, $, esc, money, ic, note, api, toast, busy, render: () => render(), goTab, openSheet, closeSheet, chequeForm, setStatus, load, derive, hex, today, listOf, keep: (k, v) => G.save(k, v), kept: k => G.read(k), book: () => book });
+const book = makeBook({ S, $, esc, money, ic, note, api, toast, busy, render: () => render(), goTab, openSheet, closeSheet, listOf, load, today, shop });
 const testAll = async () => { const r = DEMO ? { sent: 1 } : await api('push/all', 'POST', {}); if (r.gone) load(); return [r.sent ? `Test sent to ${r.sent} phone${r.sent > 1 ? 's' : ''}.` : '', r.later ? `${r.later} more will get it in a few minutes.` : '', r.gone ? `${r.gone} old phone${r.gone > 1 ? 's' : ''} removed.` : '', r.failed ? `${r.failed} did not accept it. Try again later.` : ''].filter(Boolean).join(' '); };
 const A = {
   security: () => security(), theme: e => { theme(e.dataset.v); render(); }, lockmins: e => { G.mins(+e.dataset.n); buzz(6); e.parentNode.querySelectorAll('.chip').forEach(x => x.classList.toggle('on', x === e)); }, locknow: () => { closeSheet(); G.now(); },
   newpin: async () => { const k = await G.oldPin(); if (!k) return; try { if (await G.setup(k)) toast('PIN changed'); } catch (e) { toast(e.message); } }, newpw: () => openSheet('Change password', `<form data-f="newpw"><input type="text" name="username" value="owner" autocomplete="username" hidden><label class="f"><span>Your password now</span><input name="old" type="password" autocomplete="current-password" required></label><label class="f"><span>New password (10 or more characters)</span><input name="pw" type="password" autocomplete="new-password" minlength="10" required></label><p class="sm mut" style="margin:8px 2px 0">All other phones will be signed out.</p><p class="err" id="err" role="alert"></p><button class="btn" style="margin-top:14px">Save</button></form>`),
   kick: e => { const id = e.dataset.id; if (e.dataset.sure !== '1') { e.dataset.sure = '1'; e.textContent = 'Tap again to sign out'; return; } busy(e, async () => { const r = await api('lock/devices', 'DELETE', { id }); toast(`${r.n} signed out`); await security(); load(); }); },
   unwait: async e => { S.wait = S.wait.filter(b => b.id !== e.dataset.id); await G.save('cq_wait', S.wait.length ? S.wait : null); S.d.cheques = S.d.cheques.filter(c => c.id !== e.dataset.id); closeSheet(); render(); },
-  testall: e => busy(e, async () => toast(await testAll())),  ...shop.A, s_show: e => { hands = false; closeVoice(); if (sheet.open) closeSheet(); if (S.tab !== e.dataset.t) goTab(e.dataset.t); if (e.dataset.id) setTimeout(() => shop.ready() && shop.openOne(e.dataset.id), 260); },
+  testall: e => busy(e, async () => toast(await testAll())),  ...shop.A, ...book.A, k_show: e => { hands = false; closeVoice(); if (sheet.open) closeSheet(); book.A[e.dataset.v === 'account' ? 'k_go' : 'k_people'](); }, s_show: e => { hands = false; closeVoice(); if (sheet.open) closeSheet(); if (S.tab !== e.dataset.t) goTab(e.dataset.t); if (e.dataset.id) setTimeout(() => shop.ready() && shop.openOne(e.dataset.id), 260); },
   usevoice: e => { store.set('cq_voice', e.dataset.v); pickVoice(); A.voicetry(); }, retry: () => { if (sheet.open) closeSheet(); return S.d ? load() : start(); }, forgot: () => gate(S.hello, true),
   tab: e => goTab(e.dataset.t), view: e => { S.view = e.dataset.v; S.q = ''; render(); }, day: e => { S.day = e.dataset.d; render(); },
   mon: e => { buzz(5); const d = new Date(Date.UTC(+S.month.slice(0, 4), +S.month.slice(5) - 1 + +e.dataset.n, 1)).toISOString().slice(0, 10); S.month = d.slice(0, 7); S.day = S.month === today().slice(0, 7) ? today() : d; render(); move($('.cal'), [{ transform: `translateX(${e.dataset.n * 40}px)`, opacity: 0 }, { transform: 'none', opacity: 1 }], 280); },
@@ -808,6 +814,7 @@ document.addEventListener('change', e => {
 });
 document.addEventListener('submit', e => {
   e.preventDefault(); const f = e.target, k = f.dataset.f, btn = e.submitter || f.querySelector('.btn'), g = n => f.elements[n].value;
+  if (k.startsWith('s_k')) return busy(btn, async () => { try { await book.F[k](f, btn.value); } catch (x) { if (x.status === 401) throw x; const el = f.querySelector('.err'); if (el) el.textContent = x.message; } });
   if (k.startsWith('s_')) return busy(btn, () => shop.submit(f)); if (k === 'setup' || k === 'login') return busy(btn, async () => {
     try {
       if (k === 'setup' && /^(.)\1+$|password|12345678|qwerty/i.test(g('pw'))) throw new Error('That password is too easy to guess. Choose another.'); if (k === 'setup') { const salt = hex(crypto.getRandomValues(new Uint8Array(16))); await api('setup', 'POST', { code: g('code'), salt, key: await derive(g('pw'), salt) }); }
