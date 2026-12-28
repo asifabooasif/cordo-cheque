@@ -12,7 +12,7 @@ const PAGE = 300, EVERY = 15 * 60000, BACK = 45 * 60000;
 const q = (env, sql, ...a) => env.DB.prepare(sql).bind(...a);
 const get = async (env, k) => { const v = await q(env, 'SELECT v FROM meta WHERE k=?', k).first('v'); return v ? JSON.parse(v) : null; };
 const put = (env, k, v) => q(env, 'INSERT INTO meta (k,v) VALUES (?1,?2) ON CONFLICT(k) DO UPDATE SET v=?2', k, JSON.stringify(v));
-class Say extends Error {} // a message the owner can act on
+export class Say extends Error {} // a message the owner can act on
 
 // ---------- the view-only key ----------
 export function shopKey(env) {
@@ -35,14 +35,16 @@ async function access(env, k) {
   const j = await r.json().catch(() => ({})); if (!j.access_token) { console.log('shop token', r.status, j.error); throw new Say(r.status < 500 ? 'Google did not accept the key. It may have been deleted. Make a new view-only key.' : 'Google did not answer. It will try again.'); }
   token = { who: k.client_email, t: j.access_token, until: Date.now() + (j.expires_in || 3600) * 1000 }; return token.t;
 }
-async function query(env, k, body) {
-  const r = await fetch(`${env.SHOP_BASE || 'https://firestore.googleapis.com'}/v1/projects/${k.project_id}/databases/(default)/documents:runQuery`, { method: 'POST', headers: { Authorization: 'Bearer ' + await access(env, k), 'Content-Type': 'application/json' }, body: JSON.stringify({ structuredQuery: body }) });
-  if (!r.ok) { const t = (await r.text()).slice(0, 300); console.log('shop read', r.status, t); if (r.status === 401) token = null; throw new Say(r.status === 403 ? 'The key works, but it is not allowed to read. Give its account the role Cloud Datastore Viewer.' : r.status === 429 ? 'The shop\'s free reading limit for today is used up. It starts again tomorrow.' : `The shop's data did not answer (${r.status}). It will try again.`); }
-  return (await r.json()).filter(x => x.document).map(x => x.document);
+async function google(env, k, project, what, body) {
+  const r = await fetch(`${env.SHOP_BASE || 'https://firestore.googleapis.com'}/v1/projects/${project}/databases/(default)/documents:${what}`, { method: 'POST', headers: { Authorization: 'Bearer ' + await access(env, k), 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  if (!r.ok) { const t = (await r.text()).slice(0, 300); console.log('shop read', r.status, t); if (r.status === 401) token = null; throw Object.assign(new Say(r.status === 403 ? 'The key works, but it is not allowed to read. Give its account the role Cloud Datastore Viewer.' : r.status === 429 ? 'The shop\'s free reading limit for today is used up. It starts again tomorrow.' : `The shop's data did not answer (${r.status}). It will try again.`), { status: r.status }); }
+  return r.json();
 }
+export const query = async (env, k, body, project = k.project_id) => (await google(env, k, project, 'runQuery', { structuredQuery: body })).filter(x => x.document).map(x => x.document);
+export const count = async (env, k, col, project) => +(await google(env, k, project, 'runAggregationQuery', { structuredAggregationQuery: { structuredQuery: { from: [{ collectionId: col }] }, aggregations: [{ alias: 'n', count: {} }] } }))[0].result.aggregateFields.n.integerValue;
 
 // ---------- only the details needed; account numbers, phones and notes stay in the shop ----------
-const val = v => (v === undefined || v === null || 'nullValue' in v ? null : 'stringValue' in v ? v.stringValue : 'integerValue' in v ? +v.integerValue : 'doubleValue' in v ? +v.doubleValue : 'booleanValue' in v ? v.booleanValue : 'timestampValue' in v ? v.timestampValue : 'mapValue' in v ? Object.fromEntries(Object.entries(v.mapValue.fields || {}).map(([a, b]) => [a, val(b)])) : null);
+export const val = v => (v === undefined || v === null || 'nullValue' in v ? null : 'stringValue' in v ? v.stringValue : 'integerValue' in v ? +v.integerValue : 'doubleValue' in v ? +v.doubleValue : 'booleanValue' in v ? v.booleanValue : 'timestampValue' in v ? v.timestampValue : 'arrayValue' in v ? (v.arrayValue.values || []).map(val) : 'mapValue' in v ? Object.fromEntries(Object.entries(v.mapValue.fields || {}).map(([a, b]) => [a, val(b)])) : null);
 const cents = v => { const n = Math.round(parseFloat(v) * 100); return Number.isSafeInteger(n) ? n : 0; }, txt = (v, n = 80) => String(v ?? '').trim().slice(0, n);
 const day = v => { const s = String(v || ''); if (!s) return ''; if (s.length <= 10) return s; const t = Date.parse(s); return isNaN(t) ? s.slice(0, 10) : localNow(t).date; };
 const slim = o => { for (const k in o) if (o[k] === '' || o[k] === undefined || o[k] === null || o[k] === false) delete o[k]; return o; };

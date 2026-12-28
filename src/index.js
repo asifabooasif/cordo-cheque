@@ -4,6 +4,7 @@ import { newVapid, sendPush, allowedEndpoint } from './push.js';
 import { askGemini } from './scan.js';
 import { canAssist, hear, understand } from './assist.js';
 import { SHOP_SCHEMA, shopStep, shopQuiet, shopData, shopNames, saveMe, shopAlerts, tidyShop } from './shop.js';
+import { PAY_SCHEMA, payStep, payQuiet, payData, paySlip, payAlerts, tidyPay } from './pay.js';
 
 import { checkEntry, goodPhone } from '../public/book.js';
 import { low } from '../public/shop.js';
@@ -31,7 +32,7 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS ledger (id TEXT PRIMARY KEY, kind TEXT NOT NULL, date TEXT NOT NULL, ref TEXT NOT NULL, amount INTEGER NOT NULL, how TEXT NOT NULL, note TEXT NOT NULL, created INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS todos (id TEXT PRIMARY KEY, text TEXT NOT NULL, date TEXT NOT NULL, time TEXT NOT NULL, done INTEGER NOT NULL, sent INTEGER NOT NULL, created INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS people (k TEXT PRIMARY KEY, phone TEXT NOT NULL)`,
-  ...SHOP_SCHEMA, ...LOCK_SCHEMA,
+  ...SHOP_SCHEMA, ...PAY_SCHEMA, ...LOCK_SCHEMA,
 ];
 let ready;
 const VERSION = String(SCHEMA.join().split('').reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7)); // changes by itself when the tables change
@@ -125,11 +126,11 @@ const openCheques = env => all(env, `SELECT ${COLS} ${FROM} WHERE c.deleted=0 AN
 /** Most minutes have nothing to do. One trip to the database finds that out, and marks the clock as running. Any doubt means the full work. */
 async function quiet(env, ms) {
   const now = localNow(ms); if (now.time === '03:00') return false;
-  const [meta, runs, wait] = (await env.DB.batch([q(env, `SELECT k, v FROM meta WHERE k IN ('schema','origin','settings','shop','shop_me','shop_day')`), q(env, 'SELECT slot FROM runs WHERE slot>=?', now.date),
+  const [meta, runs, wait] = (await env.DB.batch([q(env, `SELECT k, v FROM meta WHERE k IN ('schema','origin','settings','shop','shop_me','shop_day','pay','pay_day')`), q(env, 'SELECT slot FROM runs WHERE slot>=?', now.date),
     q(env, `SELECT EXISTS(SELECT 1 FROM outbox WHERE state='wait' AND next_at<=?1) OR EXISTS(SELECT 1 FROM todos WHERE done=0 AND sent=0 AND date||' '||time<=?2) AS busy, EXISTS(SELECT 1 FROM shop_news WHERE sent=0) AS news`, ms, `${now.date} ${now.time}`), setMeta(env, 'beat', ms)])).map(r => r.results);
   const m = Object.fromEntries(meta.map(x => [x.k, x.k === 'schema' ? x.v : JSON.parse(x.v)])); if (m.schema !== VERSION || !m.origin || wait[0].busy) return false;
   const s = cleanSettings(m.settings || DEFAULT_SETTINGS), done = new Set(runs.map(r => r.slot)); if ([...s.times, ...s.dueTimes].some(t => { const late = mins(now.time) - mins(t); return late >= 0 && late <= 360 && !done.has(`${now.date} ${t}`); })) return false;
-  return !env.SHOP_KEY || shopQuiet(m, ms, s, wait[0].news);
+  return !env.SHOP_KEY || (shopQuiet(m, ms, s, wait[0].news) && payQuiet(m, ms, s));
 }
 export async function tick(env, ms) {
   try { if (await quiet(env, ms)) return; } catch {} // a new database, for example
@@ -155,13 +156,14 @@ export async function tick(env, ms) {
   if (due.length) { const [open, subs] = await Promise.all([openCheques(env), all(env, 'SELECT endpoint FROM subs')]), badge = open.filter(c => c.due <= now.date).length; if (subs.length) await env.DB.batch(due.flatMap(x => [q(env, 'UPDATE todos SET sent=? WHERE id=? AND sent=0', ms, x.id), ...subs.map(u => q(env, 'INSERT INTO outbox (at, endpoint, payload, next_at) VALUES (?,?,?,?)', ms, u.endpoint, payload(env, { title: 'Reminder', body: x.text, go: 'home' }, origin, badge), ms))])); }
   await flush(env, ms);
   if (env.SHOP_KEY) try { // the shop link must never be able to hold up the owner's own alerts
-    await shopStep(env, ms);
-    await shopAlerts(env, ms, s, async a => { const [subs, open] = await Promise.all([all(env, 'SELECT endpoint FROM subs'), openCheques(env)]), badge = open.filter(c => c.due <= now.date).length; return subs.map(u => q(env, 'INSERT INTO outbox (at, endpoint, payload, next_at) VALUES (?,?,?,?)', ms, u.endpoint, payload(env, a, origin, badge), ms)); });
+    const push = async a => { const [subs, open] = await Promise.all([all(env, 'SELECT endpoint FROM subs'), openCheques(env)]), badge = open.filter(c => c.due <= now.date).length; return subs.map(u => q(env, 'INSERT INTO outbox (at, endpoint, payload, next_at) VALUES (?,?,?,?)', ms, u.endpoint, payload(env, a, origin, badge), ms)); };
+    const did = await shopStep(env, ms); await shopAlerts(env, ms, s, push);
+    if (!did || (!did.full && did.at !== ms && did.tried !== ms)) { await payStep(env, ms); await payAlerts(env, ms, s, push); } // never both reads in one minute
   } catch (e) { console.error('shop', e.stack || String(e)); }
   if (env.SHOP_KEY) await flush(env, ms, 2);
   if (now.time === '03:00') await env.DB.batch([
     q(env, `DELETE FROM outbox WHERE at<?`, ms - 30 * 86400000), q(env, 'DELETE FROM runs WHERE at<?', ms - 60 * 86400000), q(env, 'DELETE FROM todos WHERE done>0 AND done<?', ms - 90 * 86400000),
-    q(env, 'DELETE FROM sessions WHERE created<?', ms - 366 * 86400000), ...tidyShop(env, ms), ...(await idle(env, ms)), ...tidyLock(env, ms),
+    q(env, 'DELETE FROM sessions WHERE created<?', ms - 366 * 86400000), ...tidyShop(env, ms), ...tidyPay(env, ms), ...(await idle(env, ms)), ...tidyLock(env, ms),
   ]);
 }
 async function flush(env, ms, max = 4) { // a few per minute keeps inside the free plan's processing limit
@@ -247,6 +249,11 @@ async function api(req, env) {
     if (p === 'shop' && M === 'GET') { if (!env.SHOP_KEY) return json({ off: true }); return new Response(`{"pin":${!!pin},` + (await shopData(env)).slice(1), { headers: { 'Content-Type': 'application/json', ...HEAD } }); }
     if (p === 'shop/names' && M === 'GET') return json({ names: await shopNames(env) });
     if (p === 'shop/me' && M === 'PUT') return json({ me: await saveMe(env, await body()) });
+    // the salary system, view only, behind the same PIN
+    if (p === 'shop/pay' && M === 'GET') { if (!env.SHOP_KEY) return json({ off: true }); return new Response(`{"pin":${!!pin},` + (await payData(env)).slice(1), { headers: { 'Content-Type': 'application/json', ...HEAD } }); }
+    if (p === 'shop/pay/sync' && M === 'POST') { if (!env.SHOP_KEY) throw new Bad('The salary section is coming soon.', 409); const s = (await payStep(env, Date.now(), (await body()).all ? 2 : 1)) || {}; return json({ ok: !!s.ok, busy: !!s.full && !s.err, no: !!s.no, got: s.full?.got || s.n || 0, err: s.err || '', at: s.at || 0 }); }
+    if (p === 'shop/pay/slip' && M === 'GET') { const j = await paySlip(env, url.searchParams.get('id') || ''); if (!j) throw new Bad('That slip was not found.', 404); return new Response(j, { headers: { 'Content-Type': 'application/json', ...HEAD } }); }
+    if (p === 'shop/pay/me' && M === 'PUT') { const alerts = !!(await body()).alerts; await setMeta(env, 'pay_me', { alerts }).run(); return json({ alerts }); }
     throw new Bad('Not found.', 404);
   }
 
