@@ -242,3 +242,11 @@ body.payside{--ac:#0c5c9c;--acs:#e0eefa}[data-theme=dark] body.payside{--ac:#7cc
 @keyframes sheen{from{background-position:150% 0}to{background-position:-150% 0}}@keyframes run{from{transform:translateX(-110%)}to{transform:translateX(250%)}}@keyframes wave{50%{transform:scaleY(.62)}}
 @keyframes fanl{0%,100%{transform:rotate(-5deg)}50%{transform:translateX(-26px) rotate(-14deg)}}@keyframes fanr{0%,100%{transform:rotate(5deg)}50%{transform:translateX(26px) rotate(14deg)}}@keyframes lift{0%,100%{transform:none}50%{transform:translateY(-7px)}}
 @media (prefers-reduced-motion:reduce){.psoon *{animation:none!important}.slips>i:nth-child(1){transform:translateX(-22px) rotate(-12deg)}.slips>i:nth-child(2){transform:translateX(22px) rotate(12deg)}.run i{width:100%}}
+/* moving between screens */
+#app{overflow-x:clip}html,body{overscroll-behavior-x:none}#page{will-change:transform}
+.leaving{position:fixed;inset:0;z-index:1;overflow:hidden;pointer-events:none;contain:strict;will-change:transform}
+.sides{position:relative;z-index:2}.sides button{position:relative}.sides button.on{background:none;box-shadow:none}.sides em{position:absolute;left:3px;top:3px;bottom:3px;width:calc((100% - 6px)/var(--n));border-radius:11px;background:var(--seg);box-shadow:0 1px 4px rgba(20,20,50,.14);transform:translateX(calc(var(--i)*100%))}
+/* told once: something new */
+.newf{text-align:center;padding:6px 8px 4px}.newf h3{font-size:25px;letter-spacing:-.02em;line-height:1.2;margin:22px 0 8px}.newf>.mut{max-width:32ch;margin:0 auto}.newf .btn{margin-top:12px}.newf .btn:first-of-type{margin-top:24px}.newf .sm{margin-top:16px}
+.fp{position:relative;display:grid;place-items:center;width:104px;height:104px;margin:20px auto 0;border-radius:50%;background:linear-gradient(140deg,#1e1b4b,#4338ca 55%,#7c3aed);color:#fff;isolation:isolate}.fp .ic{width:54px;height:54px}.fp i{position:absolute;inset:0;z-index:-1;border-radius:50%;background:var(--ac);opacity:0;animation:ring 2.4s ease-out infinite}.fp i+i{animation-delay:1.2s}@keyframes ring{0%{transform:none;opacity:.32}80%,100%{transform:scale(1.65);opacity:0}}
+@media (prefers-reduced-motion:reduce){.fp i{display:none}}

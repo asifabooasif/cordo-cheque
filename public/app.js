@@ -132,7 +132,7 @@ async function shared() { // a photo sent here from WhatsApp, Gallery or Files
 }
 async function afterOpen(quick) {
   const p = new URLSearchParams(location.search); if (!DEMO && location.search) history.replaceState(null, '', '/');
-  follow(p, quick);
+  follow(p, quick); if (!p.get('go') && !p.get('c')) whatsNew();
   if (!quick) await readSub();
 }
 
@@ -197,17 +197,35 @@ function shell() { // the bars are drawn once and stay still; only the page insi
   document.body.append(Object.assign(document.createElement('button'), { id: 'mic', innerHTML: ic('mic') })); $('#mic').dataset.a = 'voice'; $('#mic').setAttribute('aria-label', 'Speak a command');
   onScroll();
 }
+// ---------- moving between screens: the old page leaves while the new one arrives, and the switch at the top stays in place ----------
+let slide = null; const SIDE = () => (inShop() ? 1 : inPay() ? 2 : 0), far = () => Math.min(innerWidth, 720), offX = el => new DOMMatrixReadOnly(getComputedStyle(el).transform).m41;
+function leave(page, dir) { // the old page is moved, not copied, so even a long list starts at once
+  const x = offX(page), css = getComputedStyle(document.body); slide?.stop(); page.getAnimations().forEach(a => a.cancel()); page.style.transform = ''; const old = document.createElement('div'); old.className = 'leaving'; old.setAttribute('aria-hidden', 'true'); old.inert = true;
+  for (const v of ['--ac', '--acs']) old.style.setProperty(v, css.getPropertyValue(v)); const w = document.createElement('div'); w.className = 'wrap'; w.style.transform = `translateY(${-scrollY}px)`; w.append(...page.childNodes); old.append(w); page.after(old); return { old, x, dir, y: w.querySelector('.sides')?.getBoundingClientRect().top };
+}
+function arrive(page, { old, x, dir, y }, was) {
+  const W = far(), ms = 380, a = move(page, [{ transform: `translateX(${dir * W + x}px)` }, { transform: 'none' }], ms), b = move(old, [{ transform: `translateX(${x}px)` }, { transform: `translateX(${-dir * W}px)` }], ms, { fill: 'forwards' });
+  const me = slide = { a, from: dir * W + x, was, hold: y > 0 && y < innerHeight, stop: () => { b.cancel(); old.remove(); if (slide === me) slide = null; } }; if (me.hold) old.querySelector('.sides').style.visibility = 'hidden'; pinSides(page); a.onfinish = me.stop;
+}
+function pinSides(page) { // also after the page is drawn again in the middle of the movement
+  const s = slide?.hold && page.querySelector('.sides'); if (!s) return; const t = slide.a.startTime, go = (el, from) => { const a = move(el, [{ transform: from }, { transform: getComputedStyle(el).transform === 'none' ? 'none' : getComputedStyle(el).transform }], 380); if (t !== null) a.startTime = t; };
+  go(s, `translateX(${-slide.from}px)`); const th = s.querySelector('em'); if (th && slide.was !== SIDE()) go(th, `translateX(${slide.was * 100}%)`);
+}
+function softly(a, n) { // a filter or a month was changed: only what is under it moves
+  const page = $('#page'); let el = page?.querySelector(`[data-a="${a}"]`); while (el && el.parentNode !== page) el = el.parentNode; if (!el) return; const x = n ? n * 34 : 0;
+  for (let i = 0, k = el.closest('.stack') ? el : el.nextElementSibling; k && i < 8; k = k.nextElementSibling, i++) move(k, [{ opacity: 0, transform: x ? `translateX(${x}px)` : 'translateY(10px)' }, { opacity: 1, transform: 'none' }], 300);
+}
 function render() {
   if (!S.d) return;
-  shell(); const page = $('#page'), moved = S.last && S.last !== S.tab, dir = Math.sign(ORDER.indexOf(S.tab) - ORDER.indexOf(S.last));
-  const chips = page.querySelector('.scroll')?.scrollLeft, side = inShop(), bar = side ? 's' : inPay() ? 'p' : 'm'; document.body.classList.toggle('shopside', side); document.body.classList.toggle('payside', inPay()); if (($('nav').dataset.k || 'm') !== bar) { $('nav').dataset.k = bar; $('nav > div').innerHTML = `<em id="pill"></em>${navHtml()}`; }
+  shell(); const page = $('#page'), moved = S.last && S.last !== S.tab, dir = Math.sign(ORDER.indexOf(S.tab) - ORDER.indexOf(S.last)) || 1, was = TABS.includes(S.last) ? 1 : PTABS.includes(S.last) ? 2 : 0, out = moved && !document.hidden && !calm.matches ? leave(page, dir) : null;
+  const chips = page.querySelector('.scroll')?.scrollLeft, side = inShop(), bar = side ? 's' : inPay() ? 'p' : 'm'; document.body.classList.toggle('shopside', side); document.body.classList.toggle('payside', inPay()); if (($('nav').dataset.k || 'm') !== bar) { $('nav').dataset.k = bar; $('nav > div').innerHTML = `<em id="pill"></em>${navHtml()}`; document.querySelectorAll('nav button').forEach((b, i) => move(b, [{ opacity: 0, transform: 'translateY(14px)' }, { opacity: 1, transform: 'none' }], 320, { delay: i * 26, fill: 'backwards' })); }
   page.innerHTML = `${S.off ? `<div style="margin-bottom:14px">${note('', 'warn', `${S.slow ? 'The internet is very slow.' : 'No internet.'} You can look, and add new cheques. They are sent when you are online. <button class="link" data-a="retry">Try again</button>`)}</div>` : ''}${({ home, list: cheques, cal: calendar, set: settings }[S.tab] || (inPay() ? pay.page : shop.page))()}`;
   if (chips && !moved) page.querySelector('.scroll').scrollLeft = chips;
   if (S.last !== S.tab) {
     document.querySelectorAll('nav [data-t]').forEach(b => { const on = b.dataset.t === S.tab; b.classList.toggle('on', on); on ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'); });
     $('#pill').style.transform = `translateX(${navNow().findIndex(n => n[0] === S.tab) * 100}%)`; $('#bar b').textContent = TITLE[S.tab];
-    scrollTo(0, scrolls[S.tab] || 0); if (moved) move(page, [{ transform: `translateX(${dir * 28}px)`, opacity: 0 }, { transform: 'none', opacity: 1 }], 260);
-  }
+    scrollTo(0, scrolls[S.tab] || 0); if (out) arrive(page, out, was);
+  } else pinSides(page);
   S.last = S.tab;
 }
 function onScroll() { if (S.tab === S.last) scrolls[S.tab] = scrollY; $('#bar')?.classList.toggle('on', scrollY > 44); }
@@ -329,6 +347,17 @@ async function security() {
   const draw = (b, d) => openSheet('Security', `<div class="stack">${lockCard(b)}${d ? `<div class="card"><h2>Phones signed in</h2><ul class="ev dev" style="margin-top:6px">${d.devices.map(x => `<li><span><b>${esc(x.device)}${x.me ? ' (this one)' : ''}</b><br><span class="mut">${[x.place, agoText(x.seen), x.alerts ? 'alerts on' : ''].filter(Boolean).map(esc).join(', ')}</span></span>${x.me ? '' : `<button class="link cbad" data-a="kick" data-id="${x.id}">Sign out</button>`}</li>`).join('')}</ul>${d.devices.length > 2 ? '<button class="btn bad" style="margin-top:10px" data-a="kick" data-id="others">Sign out all other phones</button>' : ''}<p class="sm mut" style="margin-top:10px">A phone you sign out also stops getting alerts.</p></div>
     <button class="btn plain" data-a="newpw">Change password</button><div class="card"><h2>What happened</h2><ul class="ev" style="margin-top:6px">${d.log.slice(0, 12).map(x => `<li><span>${esc(x.text)}<br><span class="mut">${esc(x.device)}</span></span><span class="mut" style="white-space:nowrap">${new Date(x.at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: L.TZ })}</span></li>`).join('') || '<li class="mut">Nothing yet</li>'}</ul></div>` : S.off ? note('', 'warn', 'Phones and password can be changed when you are online.') : '<div class="card"><i class="spin"></i></div>'}</div>`);
   const b = await G.canBio(); if (!sheet.querySelector('.dev')) draw(b); try { const d = await api('lock/devices'); if (sheet.open && !S.form && sheet.querySelector('h2')?.textContent === 'Security') { const y = sheet.scrollTop; draw(b, d); sheet.scrollTop = y; } } catch (e) { if (e.status === 401) return start(); if (!e.offline) toast(e.message); }
+}
+async function resave() { await G.save('cq_last', { ...S.d, cheques: S.d.cheques.filter(c => !c.wait), at: Date.now() }); await G.save('cq_wait', S.wait?.length ? S.wait : null); if (brain) await G.save('cq_brain', brain); } // the phone's copy, sealed again with the new key
+const lockOn = async () => { if (!await G.setup()) return false; await resave(); return true; };
+const NEWS = 'finger'; // something new is told once on each phone, when the app is open and nothing else is going on
+async function whatsNew() {
+  if (DEMO || store.get('cq_told') === NEWS || (G.on && store.get('cq_lock')?.bio) || !await G.canBio()) return; await wait(1100);
+  if (!S.d || S.off || S.form || S.tab !== 'home' || document.hidden || sheet.open || scanBox.open || $('#voice') || G.typing || (G.on && !G.unlocked)) return; store.set('cq_told', NEWS);
+  openSheet('New', `<div class="newf"><span class="fp" aria-hidden="true"><i></i><i></i>${ic('finger')}</span><h3>Open with your ${FACE}</h3><p class="mut">Only you can open your cheques and salaries.${G.on ? '' : ' You choose a 6-number PIN first, for the times it cannot read you.'}</p><button class="btn" data-a="finger">Turn it on</button><button class="btn plain" data-a="close">Not now</button><p class="sm mut">You can turn it on later in Alerts, under Security.</p></div>`);
+}
+async function finger() {
+  closeSheet(); try { if (G.on) await G.addBio(); else if (!await lockOn()) return; toast(store.get('cq_lock')?.bio ? `${FACE[0].toUpperCase() + FACE.slice(1)} is on` : 'App lock is on, with your PIN'); } catch (e) { toast(e.status || e.offline ? e.message : 'It was not turned on. You can try again in Security.'); }
 }
 function theme(v) { if (v) store.set('cq_theme', v === 'light' ? null : v); window.cqTheme?.(); }
 // hold a cheque to see what you can do with it
@@ -829,7 +858,7 @@ const book = makeBook({ S, $, esc, money, ic, note, api, toast, busy, render: ()
 const testAll = async () => { const r = DEMO ? { sent: 1 } : await api('push/all', 'POST', {}); if (r.gone) load(); return [r.sent ? `Test sent to ${r.sent} phone${r.sent > 1 ? 's' : ''}.` : '', r.later ? `${r.later} more will get it in a few minutes.` : '', r.gone ? `${r.gone} old phone${r.gone > 1 ? 's' : ''} removed.` : '', r.failed ? `${r.failed} did not accept it. Try again later.` : ''].filter(Boolean).join(' '); };
 const A = {
   security: () => security(), theme: e => { theme(e.dataset.v); render(); }, lockmins: e => { G.mins(+e.dataset.n); buzz(6); e.parentNode.querySelectorAll('.chip').forEach(x => x.classList.toggle('on', x === e)); }, locknow: () => { closeSheet(); G.now(); },
-  newpin: async () => { const k = await G.oldPin(); if (!k) return; try { if (await G.setup(k)) toast('PIN changed'); } catch (e) { toast(e.message); } }, newpw: () => openSheet('Change password', `<form data-f="newpw"><input type="text" name="username" value="owner" autocomplete="username" hidden><label class="f"><span>Your password now</span><input name="old" type="password" autocomplete="current-password" required></label><label class="f"><span>New password (10 or more characters)</span><input name="pw" type="password" autocomplete="new-password" minlength="10" required></label><p class="sm mut" style="margin:8px 2px 0">All other phones will be signed out.</p><p class="err" id="err" role="alert"></p><button class="btn" style="margin-top:14px">Save</button></form>`),
+  finger, newpin: async () => { const k = await G.oldPin(); if (!k) return; try { if (await G.setup(k)) toast('PIN changed'); } catch (e) { toast(e.message); } }, newpw: () => openSheet('Change password', `<form data-f="newpw"><input type="text" name="username" value="owner" autocomplete="username" hidden><label class="f"><span>Your password now</span><input name="old" type="password" autocomplete="current-password" required></label><label class="f"><span>New password (10 or more characters)</span><input name="pw" type="password" autocomplete="new-password" minlength="10" required></label><p class="sm mut" style="margin:8px 2px 0">All other phones will be signed out.</p><p class="err" id="err" role="alert"></p><button class="btn" style="margin-top:14px">Save</button></form>`),
   kick: e => { const id = e.dataset.id; if (e.dataset.sure !== '1') { e.dataset.sure = '1'; e.textContent = 'Tap again to sign out'; return; } busy(e, async () => { const r = await api('lock/devices', 'DELETE', { id }); toast(`${r.n} signed out`); await security(); load(); }); },
   unwait: async e => { S.wait = S.wait.filter(b => b.id !== e.dataset.id); await G.save('cq_wait', S.wait.length ? S.wait : null); S.d.cheques = S.d.cheques.filter(c => c.id !== e.dataset.id); closeSheet(); render(); },
   plango: e => { const x = planned[+e.dataset.i]; if (!x) return; const b = { dataset: x.d }; ({ bankrun: bankRun, cleared: clearRun, todo: () => todoForm(S.d.todos.find(t => t.id === x.d.id)), view: () => { S.view = x.d.v; book.V.list = 'cheques'; goTab('list'); } }[x.a] || (() => { if ($('#voice')) { hands = false; closeVoice(); } A[x.a](b); }))(); }, planall: () => { planAll = !planAll; render(); }, newtodo: () => todoForm(), todos: todoList, todo: e => todoForm(S.d.todos.find(t => t.id === e.dataset.id)), tododone: e => busy(null, () => todoDone(e.dataset.id)), deltodo: e => busy(e, async () => { const x = S.d.todos.find(t => t.id === e.dataset.id); await api('todos/' + x.id, 'DELETE'); closeSheet(); await load(); toast('Reminder deleted', () => busy(null, () => saveTodo(x))); }),
@@ -859,7 +888,7 @@ const A = {
   sw: e => {
     buzz(6);
     const k = e.dataset.k, on = e.getAttribute('aria-checked') !== 'true';
-    if (k === 'applock') return (async () => { try { if (on ? await G.setup() : await G.oldPin().then(async p => p && (await G.off(p), true))) { await G.save('cq_last', { ...S.d, cheques: S.d.cheques.filter(c => !c.wait), at: Date.now() }); await G.save('cq_wait', S.wait?.length ? S.wait : null); if (brain) await G.save('cq_brain', brain); toast(on ? 'App lock is on' : 'App lock is off'); } } catch (x) { toast(x.message); } if (S.d) security(); })();
+    if (k === 'applock') return (async () => { try { if (on ? await lockOn() : await G.oldPin().then(async p => p && (await G.off(p), true))) { if (!on) await resave(); toast(on ? 'App lock is on' : 'App lock is off'); } } catch (x) { toast(x.message); } if (S.d) security(); })();
     if (k === 'bio') { e.setAttribute('aria-checked', on); return busy(null, async () => { try { await (on ? G.addBio() : G.noBio()); toast(on ? `${FACE[0].toUpperCase() + FACE.slice(1)} is on` : 'Only the PIN is used now'); } catch (x) { e.setAttribute('aria-checked', !on); throw x.status ? x : new Error('It was not turned on. Please try again.'); } }); }
     if (k === 'quiet') { store.set('cq_quiet', on ? null : 1); return render(); }
     if (k.startsWith('form:')) { S.form.acPayee = on; return e.setAttribute('aria-checked', on); }
@@ -874,7 +903,7 @@ document.addEventListener('click', e => {
     if (s.parentNode.dataset.seg === 'dir') { const f = sheet.querySelector('form'), v = { ...S.form.values, bank: f.bank?.value ?? S.form.values?.bank, branch: f.branch?.value ?? S.form.values?.branch }; S.form.dir = s.dataset.v; S.form.values = v; $('#side').innerHTML = sideFields(s.dataset.v, v, S.form.doubts); dueHint(); }
     return;
   }
-  const b = e.target.closest('[data-a]'); if (b && !b.disabled) A[b.dataset.a](b);
+  const b = e.target.closest('[data-a]'); if (!b || b.disabled) return; const a = b.dataset.a, on = S.tab, soft = b.closest('#page') && a !== 'tab' && a !== 'theme' && (b.closest('.scroll,.mstep,.mbars') || (b.closest('.seg') && b.role === 'tab')) && !b.classList.contains('on'), n = a === 'p_mon' ? +b.dataset.n : 0; A[a](b); if (soft && S.tab === on && !b.isConnected) softly(a, n);
 });
 document.addEventListener('input', e => {
   if (e.target.id === 'q') { S.q = e.target.value; $('#res').innerHTML = results(); document.querySelectorAll('[data-a=view]').forEach(b => b.classList.toggle('on', !S.q && b.dataset.v === S.view)); }
@@ -933,18 +962,20 @@ addEventListener('touchstart', e => {
   if (el.closest('#voice')) { T0 = null; return; }
   if (el.closest('#sheet')) { T0.el = sheet; T0.can = !el.closest('input,select,textarea') && (sheet.scrollTop <= 0 || !!el.closest('.sh')) ? 'sheet' : ''; }
   else if (el.closest('dialog,#voice')) T0 = null;
-  else if ($('#page')) { T0.row = el.closest('[data-swipe]'); if (T0.row) { const q = T0; clearTimeout(holdT); holdT = setTimeout(() => { if (T0 !== q || q.kind) return; T0 = null; swiped = Date.now() + 400; const c = byId(q.row.dataset.swipe); if (c && !sheet.open) { buzz(18); quick(c); } }, 480); } T0.cal = el.closest('.cal'); T0.top = scrollY <= 0; }
+  else if ($('#page')) { T0.row = el.closest('[data-swipe]'); if (T0.row) { const q = T0; clearTimeout(holdT); holdT = setTimeout(() => { if (T0 !== q || q.kind) return; T0 = null; swiped = Date.now() + 400; const c = byId(q.row.dataset.swipe); if (c && !sheet.open) { buzz(18); quick(c); } }, 480); } T0.cal = el.closest('.cal'); T0.top = scrollY <= 0; T0.tab = t.clientX > 26 && t.clientX < innerWidth - 26 && !el.closest('.scroll,.mbars,input,textarea,nav'); }
 }, { passive: true });
 addEventListener('touchmove', e => {
   if (!T0) return; const t = e.touches[0], q = T0; q.px = q.lx ?? q.x; q.py = q.ly ?? q.y; q.pt = q.lt ?? q.at; q.lx = t.clientX; q.ly = t.clientY; q.lt = e.timeStamp; q.dx = t.clientX - q.x; q.dy = t.clientY - q.y;
   if (!q.kind) {
     if (Math.hypot(q.dx, q.dy) < 8) return; clearTimeout(holdT); const side = Math.abs(q.dx) > Math.abs(q.dy) * 1.2;
-    q.kind = q.can === 'sheet' && !side && q.dy > 0 ? 'sheet' : q.row && side && q.dx < 0 ? 'row' : q.cal && side ? 'cal' : q.top && !side && q.dy > 0 && !q.el ? 'pull' : 'none';
+    const near = d => { const a = navNow().map(n => n[0]).filter(k => k !== 'scan' && (k !== 'home' || navNow() === NAV)); return a[a.indexOf(S.tab) + d]; };
+    q.kind = q.can === 'sheet' && !side && q.dy > 0 ? 'sheet' : q.row && side && q.dx < 0 ? 'row' : q.cal && side ? 'cal' : side && q.tab ? 'tab' : q.top && !side && q.dy > 0 && !q.el ? 'pull' : 'none'; if (q.kind === 'tab') q.near = near;
     if (q.kind === 'none') { T0 = null; return; } if (q.kind === 'row') { q.w = q.row.offsetWidth; q.it = q.row.querySelector('.it'); q.row.classList.add('sl'); }
   }
   if (e.cancelable) e.preventDefault();
   if (q.kind === 'sheet') sheet.style.transform = `translateY(${S.form ? Math.sqrt(q.dy) * 2 : Math.max(0, q.dy)}px)`;
   if (q.kind === 'row') { const x = Math.min(0, q.dx), go = -x > q.w * .38; q.it.style.transform = `translateX(${x}px)`; if (go !== !!q.go) { q.go = go; buzz(10); q.row.classList.toggle('go', go); } }
+  if (q.kind === 'tab') { q.to = q.near(q.dx < 0 ? 1 : -1); $('#page').style.transform = `translateX(${q.to ? q.dx : q.dx * .22}px)`; }
   if (q.kind === 'pull') { q.p = Math.min(110, q.dy * .45); $('#page').style.transform = `translateY(${q.p}px)`; const r = $('#ptr'); r.style.opacity = Math.min(1, q.p / 60); r.firstChild.style.transform = `rotate(${q.p * 4}deg)`; if (q.p > 62 !== !!q.go) { q.go = q.p > 62; buzz(8); } }
 }, { passive: false });
 async function lift(e) {
@@ -958,6 +989,10 @@ async function lift(e) {
     }
     q.it.style.transform = ''; await move(q.it, [{ transform: from }, { transform: 'none' }], 360).finished; q.row.classList.remove('sl', 'go');
   }
+  if (q.kind === 'tab') {
+    const p = $('#page'), vx = q.lt > q.pt ? (q.lx - q.px) / (q.lt - q.pt) : 0; if (!stop && q.to && (Math.abs(q.dx) > innerWidth * .3 || (Math.abs(q.dx) > 28 && vx * Math.sign(q.dx) > .35))) return goTab(q.to);
+    const from = p.style.transform; p.style.transform = ''; move(p, [{ transform: from }, { transform: 'none' }], 340);
+  }
   if (q.kind === 'cal' && !stop && Math.abs(q.dx) > 45) A.mon({ dataset: { n: q.dx < 0 ? 1 : -1 } });
   if (q.kind === 'pull') {
     const p = $('#page'), r = $('#ptr'), from = p.style.transform;
@@ -966,5 +1001,5 @@ async function lift(e) {
   }
 }
 addEventListener('touchend', lift); addEventListener('touchcancel', lift);
-addEventListener('click', e => { if (Date.now() - swiped < 350 && e.target.closest('[data-swipe],.cal,#sheet')) { e.stopPropagation(); e.preventDefault(); } }, true);
+addEventListener('click', e => { if (Date.now() - swiped < 350 && e.target.closest('#page,#sheet')) { e.stopPropagation(); e.preventDefault(); } }, true);
 start();
