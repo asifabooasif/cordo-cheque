@@ -7,6 +7,8 @@ import * as A1 from './assistant.js';
 import * as Talk from './talk.js';
 import { makeShop, TABS, NAV as SNAV, TITLES, ICONS } from './shopui.js';
 import { aboutShop } from './shop.js';
+import { makePay, PTABS, PNAV, PTITLES, PAY_ICONS } from './payui.js';
+import { aboutPay } from './pay.js';
 import { makeBook, BOOK_ICONS } from './bookui.js';
 import * as B1 from './book.js';
 import * as P1 from './planner.js';
@@ -27,7 +29,7 @@ const P = {
   scan: '<path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2M4 12h16"/>', cal: '<rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M8 3v4M16 3v4"/>',
   mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>', light: '<path d="M13 3 5 14h6l-1 7 8-11h-6z"/>', bell: '<path d="M6 16V11a6 6 0 1 1 12 0v5l1.5 2h-15zM10 21h4"/>', x: '<path d="M6 6l12 12M18 6 6 18"/>', warn: '<path d="M12 4 2.8 19.5h18.4zM12 10v4M12 17v.2"/>', ok: '<path d="m5 13 4 4L19 7"/>', left: '<path d="m15 5-7 7 7 7"/>', right: '<path d="m9 5 7 7-7 7"/>',
 };
-Object.assign(P, ICONS, BOOK_ICONS);
+Object.assign(P, ICONS, BOOK_ICONS, PAY_ICONS);
 const ic = n => `<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${P[n]}</svg>`;
 const note = (kind, icon, html) => `<div class="note ${kind}">${ic(icon)}<div class="x">${html}</div></div>`;
 
@@ -50,7 +52,7 @@ async function busy(btn, fn) {
 }
 
 // ---------- lock, and calls to the server ----------
-const G = makeGuard({ esc, ic, buzz, move, store, blur: () => closeVoice(), signedOut: m => { S.d = null; S.wait = undefined; brain = null; shop.forget(); S.tab = 'home'; if (scanBox.open) endScan(); if (sheet.open) sheet.close(); start().then(() => m && toast(m)); } });
+const G = makeGuard({ esc, ic, buzz, move, store, blur: () => closeVoice(), signedOut: m => { S.d = null; S.wait = undefined; brain = null; shop.forget(); pay.forget(); S.tab = 'home'; if (scanBox.open) endScan(); if (sheet.open) sheet.close(); start().then(() => m && toast(m)); } });
 const api = DEMO ? rawApi : G.api;
 
 // ---------- loading ----------
@@ -122,6 +124,7 @@ async function derive(pw, salt) { // the password itself never leaves the phone
 function follow(p, quick) { // where an alert, a shortcut or a shared photo leads
   const go = p.get('go'), id = p.get('c'); if (id) { if (byId(id)) openCheque(id); else if (quick) S.want = id; else toast('That cheque is not in the list any more.'); }
   if (go === 'scan') openScan(); else if (go === 'add') chequeForm({ dir: 'in' }); else if (go === 'shared') shared(); else if (go === 'security') security(); else if (ORDER.includes(go)) { S.tab = go; render(); }
+  else if (go === 'salary') { S.tab = 'p_over'; render(); pay.open().catch(() => {}); }
   else if (go === 'shop') { S.tab = p.get('sc') ? 's_mine' : 's_over'; render(); shop.open().then(() => p.get('sc') && shop.ready() && shop.openOne(p.get('sc'))).catch(() => {}); }
 }
 async function shared() { // a photo sent here from WhatsApp, Gallery or Files
@@ -184,8 +187,8 @@ function row(c) {
 const listOf = a => `<div class="list">${a.map(row).join('')}</div>`;
 const sum = a => a.reduce((t, c) => t + c.amount, 0);
 const NAV = [['home', 'Home', 'home'], ['list', 'Cheques', 'list'], ['scan', 'Scan', 'scan'], ['cal', 'Calendar', 'cal'], ['set', 'Alerts', 'bell']];
-const TITLE = { home: 'Cheques', list: 'Cheques', cal: 'Calendar', set: 'Alerts', ...TITLES }, ORDER = ['home', 'list', 'cal', 'set', ...TABS], scrolls = {};
-const inShop = () => TABS.includes(S.tab), navNow = () => (inShop() ? SNAV : NAV);
+const TITLE = { home: 'Cheques', list: 'Cheques', cal: 'Calendar', set: 'Alerts', ...TITLES, ...PTITLES }, ORDER = ['home', 'list', 'cal', 'set', ...TABS, ...PTABS], scrolls = {};
+const inShop = () => TABS.includes(S.tab), inPay = () => PTABS.includes(S.tab), navNow = () => (inShop() ? SNAV : inPay() ? PNAV : NAV);
 const navHtml = () => `${navNow().map(([k, t, i]) => (k === 'scan' ? `<button class="go" data-a="scan"><i>${ic(i)}</i>${t}</button>` : `<button data-a="tab" data-t="${k}">${ic(i)}${t}</button>`)).join('')}`;
 function shell() { // the bars are drawn once and stay still; only the page inside changes
   if ($('#page')) return; $('#splash')?.remove();
@@ -197,8 +200,8 @@ function shell() { // the bars are drawn once and stay still; only the page insi
 function render() {
   if (!S.d) return;
   shell(); const page = $('#page'), moved = S.last && S.last !== S.tab, dir = Math.sign(ORDER.indexOf(S.tab) - ORDER.indexOf(S.last));
-  const chips = page.querySelector('.scroll')?.scrollLeft, side = inShop(), bar = navNow() === SNAV ? 's' : 'm'; document.body.classList.toggle('shopside', side); if (($('nav').dataset.k || 'm') !== bar) { $('nav').dataset.k = bar; $('nav > div').innerHTML = `<em id="pill"></em>${navHtml()}`; }
-  page.innerHTML = `${S.off ? `<div style="margin-bottom:14px">${note('', 'warn', `${S.slow ? 'The internet is very slow.' : 'No internet.'} You can look, and add new cheques. They are sent when you are online. <button class="link" data-a="retry">Try again</button>`)}</div>` : ''}${({ home, list: cheques, cal: calendar, set: settings }[S.tab] || shop.page)()}`;
+  const chips = page.querySelector('.scroll')?.scrollLeft, side = inShop(), bar = side ? 's' : inPay() ? 'p' : 'm'; document.body.classList.toggle('shopside', side); document.body.classList.toggle('payside', inPay()); if (($('nav').dataset.k || 'm') !== bar) { $('nav').dataset.k = bar; $('nav > div').innerHTML = `<em id="pill"></em>${navHtml()}`; }
+  page.innerHTML = `${S.off ? `<div style="margin-bottom:14px">${note('', 'warn', `${S.slow ? 'The internet is very slow.' : 'No internet.'} You can look, and add new cheques. They are sent when you are online. <button class="link" data-a="retry">Try again</button>`)}</div>` : ''}${({ home, list: cheques, cal: calendar, set: settings }[S.tab] || (inPay() ? pay.page : shop.page))()}`;
   if (chips && !moved) page.querySelector('.scroll').scrollLeft = chips;
   if (S.last !== S.tab) {
     document.querySelectorAll('nav [data-t]').forEach(b => { const on = b.dataset.t === S.tab; b.classList.toggle('on', on); on ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'); });
@@ -443,7 +446,7 @@ async function saveCheque(form, go, allowDuplicate) {
     const v = L.cleanCheque(body, S.d.accounts); if (v.error) throw new Error(v.error);
     const r = await api(o.id ? 'cheques/' + o.id : 'cheques', o.id ? 'PUT' : 'POST', body), id = o.id || r.id;
     if (o.scan) learn(o, body).catch(e => console.warn(e));
-    closeSheet(); if (!o.id && !inShop()) S.tab = 'home'; buzz(14); await load();
+    closeSheet(); if (!o.id && !inShop() && !inPay()) S.tab = 'home'; buzz(14); await load();
     const c = S.d.cheques.find(x => x.id === id), nx = c && L.isOpen(c) && !o.id && L.nextAlert([c], S.d.settings, L.localNow());
     toast((o.id ? 'Changes saved.' : `Saved.${nx ? ` First alert ${L.fmtDate(nx.date)}, ${L.fmtTime(nx.time)}.` : ''}`));
     if (go === 'next') openScan();
@@ -652,7 +655,7 @@ function readerCard() {
 const N = n => `\u0001${n}\u0002`, plainText = h => h.replace(/<br>/g, ' ').replace(/<[^>]+>/g, ' ').replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, 'and').replace(/\s+/g, ' ').trim();
 S.memo = {}; let vt = 0, hands = false, missed = 0; // vt: every new step makes older ones stop
 const canHear = () => window.SpeechRecognition || window.webkitSpeechRecognition, srWorks = () => canHear() && !(isIOS && installed());
-const SAY = ['What should I do today?', 'What is due this week?', 'Remind me to call the shop tomorrow at 10', 'Which cheques can I bank today?', 'Compare this month with last month', 'Who owes me the most?', 'Do I have enough money in the bank?', 'What does the shop owe me?', 'Mark cheque 4521 as cleared', 'Scan a cheque', 'Add a cheque from City Shoe Shop, 1 lakh 25 thousand, due 5 January', 'How do I turn on alerts?'];
+const SAY = ['What should I do today?', 'What is due this week?', 'Remind me to call the shop tomorrow at 10', 'Which cheques can I bank today?', 'Compare this month with last month', 'Who owes me the most?', 'Do I have enough money in the bank?', 'What does the shop owe me?', 'Who is not paid this month?', 'How much do the workers owe?', 'Mark cheque 4521 as cleared', 'Scan a cheque', 'Add a cheque from City Shoe Shop, 1 lakh 25 thousand, due 5 January', 'How do I turn on alerts?'];
 const examples = () => (S.form ? '<p class="sm mut ex">Say: “amount 45 thousand”, “date 5 January”, “number 4521”, “from City Shoe Shop”, “save”.</p>' : `<div class="scroll ex">${SAY.map(t => `<button class="chip" data-a="saythis" data-v="${esc(t)}">${esc(t)}</button>`).join('')}</div>`);
 const askButtons = () => '<div class="row" style="margin:12px 0 0"><button class="btn plain" data-a="vno">No</button><button class="btn" data-a="vyes">Yes</button></div>';
 const HINT = { idle: 'Tap to talk', wait: 'If your phone asks, tap Allow', hear: 'Listening', blind: 'Speak, then tap when you finish', think: 'One moment', talk: 'Tap to interrupt' };
@@ -706,7 +709,7 @@ function vctx() { const pc = planCx(), s = S.d.settings, now = L.localNow(), nx 
 const remember = r => { const m = S.memo; if (r.list) m.list = r.list.map(c => c.id); if (r.one) m.one = r.one.id; else if (r.list) m.one = r.list.length === 1 ? r.list[0].id : null; if (r.spec) { m.spec = r.spec; m.how = r.how; } m.at = r.at; };
 function reply(r) { if (!r.keep) remember(r); if (r.plan) { planned = P1.plan(planCx()); return answer(esc(r.text), planned.length ? `<div class="card plan" style="margin-top:12px"><div class="lines">${planRows(6)}</div></div>` : ''); } if (r.bank) return answer(esc(r.text), `<div class="list vl">${r.list.slice(0, 5).map(row).join('')}</div><button class="btn" style="margin-top:10px" data-a="bankrun">Open the bank list</button>`); const a = r.guide || r.end ? [] : r.list || (r.one ? [r.one] : []); return answer(esc(r.text), r.help ? examples() : a.length ? `<div class="list vl">${a.slice(0, 5).map(row).join('')}</div>` : '', '', { end: r.end, keep: r.keep }); }
 async function several(parts) { // "mark 4521 as cleared and tell me what is due tomorrow": answers are joined, changes are confirmed one by one
-  const said = []; for (let i = 0; i < parts.length; i++) { const d = decide(parts[i]), txt = d?.say?.text || d?.shop?.text || (d?.book && d.text); if (txt) { if (d.say && !d.say.keep) remember(d.say); said.push(txt); continue; } S.queue = parts.slice(i + 1); S.lead = said.join(' '); if (d?.act) return act(d.act, parts[i]); return obey([parts[i]], 1); }
+  const said = []; for (let i = 0; i < parts.length; i++) { const d = decide(parts[i]), txt = d?.say?.text || d?.shop?.text || d?.pay?.text || (d?.book && d.text); if (txt) { if (d.say && !d.say.keep) remember(d.say); said.push(txt); continue; } S.queue = parts.slice(i + 1); S.lead = said.join(' '); if (d?.act) return act(d.act, parts[i]); return obey([parts[i]], 1); }
   return answer(esc(said.join(' ')), S.memo.list?.length ? `<div class="list vl">${S.memo.list.map(byId).filter(Boolean).slice(0, 5).map(row).join('')}</div>` : '');
 }
 const done = msg => { const q = S.queue?.shift(); if (!q) return answer(`${msg} Anything else?`); S.lead = msg; return obey([q]); }; // go on with the rest of the sentence
@@ -717,7 +720,7 @@ async function obey(alts, deep = 0) {
     if (S.ask) { const y = understand(A1.strip(text), { ...vctx(), asking: true }); if (y.do === 'yes' || y.do === 'no') return await act(y, text); S.ask = S.queue = null; }
     alts = alts.map(P1.fixed); const parts = deep || S.form ? [] : P1.split(alts[0]); if (parts.length > 1) return await several(parts);
     let best = null; for (const a of alts) { const x = decide(a); if (x && (!best || x.p > best.p)) best = x; if (best?.p === 2) break; }
-    if (best) { if (best.book) { S.memo.one = null; S.memo.list = []; return answer(esc(best.text), `<div class="row" style="margin:12px 0 0"><button class="btn soft" data-a="k_show" data-v="${best.book}">Show me</button></div>`); } if (best.shop) { S.memo.one = null; S.memo.list = []; const x = best.shop; return answer(esc(x.text), `<div class="row" style="margin:12px 0 0"><button class="btn soft" data-a="s_show" data-t="s_${x.shop}" data-id="${esc(x.one || '')}">Show me</button></div>`); } if (best.say) return reply(best.say); if (deep && ['time', 'day', 'hide', 'mute'].includes(best.act.do)) return ask(`Do you want me to ${text.replace(/[.?]$/, '')}?`, () => act(best.act, text)); return await act(best.act, text); }
+    if (best) { if (best.book) { S.memo.one = null; S.memo.list = []; return answer(esc(best.text), `<div class="row" style="margin:12px 0 0"><button class="btn soft" data-a="k_show" data-v="${best.book}">Show me</button></div>`); } if (best.pay) { S.memo.one = null; S.memo.list = []; const x = best.pay; return answer(esc(x.text), `<div class="row" style="margin:12px 0 0"><button class="btn soft" data-a="pv_show" data-t="p_${x.pay}" data-id="${esc(x.one || '')}">Show me</button></div>`); } if (best.shop) { S.memo.one = null; S.memo.list = []; const x = best.shop; return answer(esc(x.text), `<div class="row" style="margin:12px 0 0"><button class="btn soft" data-a="s_show" data-t="s_${x.shop}" data-id="${esc(x.one || '')}">Show me</button></div>`); } if (best.say) return reply(best.say); if (deep && ['time', 'day', 'hide', 'mute'].includes(best.act.do)) return ask(`Do you want me to ${text.replace(/[.?]$/, '')}?`, () => act(best.act, text)); return await act(best.act, text); }
     if (!deep && S.d.talk && text.trim().split(/\s+/).length > 1) { const me = ++vt; mood('think'); let r = null; try { r = await api('assist', 'POST', { text, before: S.memo.text || '' }); } catch (e) { if (e.status === 401) return start(); if (e.status === 429) return answer(esc(e.message)); } if (me !== vt) return; if (r?.command) return obey([r.command], 1); if (r?.say) return answer(esc(r.say)); }
     return answer('Sorry, I did not understand that. Say it another way, or try one of these.', examples(), 'Sorry, I did not understand that. Please say it another way.');
   } catch (e) { if (e.status === 401) return start(); answer(esc(e.message)); }
@@ -727,6 +730,8 @@ function decide(text) { // a question to answer, or something to do
   if (S.pend) { const p = S.pend; S.pend = null; const c = ref || (p.list.length && A1.refer(t.replace(/ $/, ' one '), { list: p.list.map(c => c.id) }, cx)); if (c && p.list.includes(c)) return { act: { ...p, list: [c] }, p: 2 }; }
   if (ref && / (?:open|show(?: me)?|see) (?:it|that|this|the cheque)(?: cheque)? /.test(t) && !A1.isQuestion(t)) return { act: { do: 'open', list: [ref] }, p: 2 };
   if (/^ (?:open|show|show me|go to|take me to|switch to) (?:the |my )?(?:shop|shop side|shop app|shop screen|cheque manager|shop summary) $/.test(t)) return { act: { do: 'shop' }, p: 2 }; if (inShop() && / (?:my app|my cheques|own cheques) /.test(t) && !A1.isQuestion(t)) return { act: { do: 'tab', tab: 'home' }, p: 2 };
+  if (/^ (?:open|show|show me|go to|take me to|switch to) (?:the |my )?(?:salary|salaries|payroll|workers?|staff|salary (?:side|screen|system|section|summary)|loans?|loans and advances) $/.test(t)) return { act: { do: 'pay', tab: / loan/.test(t) ? 'p_loan' : / (?:worker|workers|staff) /.test(t) ? 'p_work' : 'p_over' }, p: 2 }; if (inPay() && / (?:my app|my cheques|own cheques) /.test(t) && !A1.isQuestion(t)) return { act: { do: 'tab', tab: 'home' }, p: 2 };
+  if (!S.form && !S.ask && (aboutPay(t) || inPay()) && !/^ (?:add|mark|give|delete|edit|scan|remind|save|call|deposit|undo|turn|send|whatsapp) /.test(t) && !/ (?:cheques?|shop) /.test(t) && !/^ how (?:do|can|to) /.test(t)) { const r = pay.talk(t); if (r) return { pay: r, p: 2 }; }
   const sk = !S.form && P1.skill(text, cx, S.memo); if (sk) return sk.say ? { say: sk.say, p: 2 } : { act: sk.act, p: 2 };
   const nb = !S.form && B1.heardEntry(t); if (nb) return { act: { do: 'bill', ...nb }, p: 2 };
   if (!S.form) { const b = book.talk(t); if (b) return { ...b, p: 2 }; }
@@ -753,6 +758,7 @@ async function act(r, heard) {
     case 'tab': if (sheet.open) closeSheet(); if (S.tab !== r.tab) goTab(r.tab); return answer({ cal: 'Here is your calendar.', set: 'Here are your alerts and accounts.', home: 'Here is the home screen.', list: 'Here are your cheques.' }[r.tab]);
     case 'bill': if (!S.d.shop || !(S.d.ledger || []).some(x => x.kind === 'start')) return answer('First start the shop account, under Shop, To me, Account. Then I can add it.'); hands = false; closeVoice(); book.entry(r.kind, r.x); return;
     case 'shop': if (sheet.open) closeSheet(); if (!inShop()) goTab('s_over'); if (!S.d.shop) return answer('The shop section is coming soon.'); if (!shop.ready()) { await wait(900); if (!shop.ready()) return answer(shop.K.lock ? 'Here is the shop. Enter your PIN to open it.' : 'Here is the shop. I am still reading it.'); } return answer(esc(shop.talk(' shop summary ', null, true).text));
+    case 'pay': { if (sheet.open) closeSheet(); if (S.tab !== r.tab) goTab(r.tab); if (!pay.ready()) await wait(900); return answer(esc(pay.talk(r.tab === 'p_loan' ? ' loans and advances ' : ' salary summary ').text)); }
     case 'scan': closeVoice(); if (sheet.open) closeSheet(); S.viaVoice = true; if (!store.get('cq_quiet')) Talk.say('Point at the cheque.', { voice: store.get('cq_voice') }); return openScan(true);
     case 'list': if (sheet.open) closeSheet(); S.tab = 'list'; S.q = r.q || ''; if (r.view) S.view = r.view; render(); return answer('Here they are.');
     case 'open': return single('open', c => { openCheque(c.id); return reply(A1.about(c, ' ', vctx())); });
@@ -811,13 +817,14 @@ async function removeCheque(id) { const c = byId(id); await api('cheques/' + id,
 function goTab(t) {
   buzz(5); if (t === S.tab) return scrollTo({ top: 0, behavior: calm.matches ? 'auto' : 'smooth' });
   if (isAndroid && !DEMO) { if (S.tab === 'home') history.pushState({ tab: 1 }, ''); } // so the back button returns to Home first
-  scrolls[S.tab] = scrollY; scrolls[t] = 0; S.tab = t; S.q = ''; render(); if (inShop()) shop.open().catch(e => e.status === 401 && start());
+  scrolls[S.tab] = scrollY; scrolls[t] = 0; S.tab = t; S.q = ''; if (t === 'home') pay.reset(); render(); if (inShop() || inPay()) (inPay() ? pay : shop).open().catch(e => e.status === 401 && start());
 }
 addEventListener('popstate', () => { if (S.d && S.tab !== 'home') { S.tab = 'home'; S.q = ''; render(); } });
 addEventListener('beforeinstallprompt', e => { e.preventDefault(); S.bip = e; if (S.guide) installGuide(); });
 addEventListener('appinstalled', () => { S.bip = null; S.done = true; if (S.guide) installGuide(); });
 const byId = id => S.d.cheques.find(c => c.id === id);
-const shop = makeShop({ S, $, esc, money, ic, note, api, toast, busy, render: () => render(), goTab, openSheet, closeSheet, chequeForm, setStatus, load, derive, hex, today, listOf, keep: (k, v) => G.save(k, v), kept: k => G.read(k), book: () => book });
+const shop = makeShop({ S, $, esc, money, ic, note, api, toast, busy, render: () => render(), goTab, openSheet, closeSheet, chequeForm, setStatus, load, derive, hex, today, listOf, keep: (k, v) => G.save(k, v), kept: k => G.read(k), book: () => book, unlocked: () => { pay.forget(); if (inPay()) pay.open().catch(() => {}); }, locked: () => pay.forget() });
+const pay = makePay({ S, $, esc, money, ic, note, api, toast, busy, render: () => render(), goTab, openSheet, today, keep: (k, v) => G.save(k, v), kept: k => G.read(k), shop });
 const book = makeBook({ S, $, esc, money, ic, note, api, toast, busy, render: () => render(), goTab, openSheet, closeSheet, listOf, load, today, shop });
 const testAll = async () => { const r = DEMO ? { sent: 1 } : await api('push/all', 'POST', {}); if (r.gone) load(); return [r.sent ? `Test sent to ${r.sent} phone${r.sent > 1 ? 's' : ''}.` : '', r.later ? `${r.later} more will get it in a few minutes.` : '', r.gone ? `${r.gone} old phone${r.gone > 1 ? 's' : ''} removed.` : '', r.failed ? `${r.failed} did not accept it. Try again later.` : ''].filter(Boolean).join(' '); };
 const A = {
@@ -827,7 +834,7 @@ const A = {
   unwait: async e => { S.wait = S.wait.filter(b => b.id !== e.dataset.id); await G.save('cq_wait', S.wait.length ? S.wait : null); S.d.cheques = S.d.cheques.filter(c => c.id !== e.dataset.id); closeSheet(); render(); },
   plango: e => { const x = planned[+e.dataset.i]; if (!x) return; const b = { dataset: x.d }; ({ bankrun: bankRun, cleared: clearRun, todo: () => todoForm(S.d.todos.find(t => t.id === x.d.id)), view: () => { S.view = x.d.v; book.V.list = 'cheques'; goTab('list'); } }[x.a] || (() => { if ($('#voice')) { hands = false; closeVoice(); } A[x.a](b); }))(); }, planall: () => { planAll = !planAll; render(); }, newtodo: () => todoForm(), todos: todoList, todo: e => todoForm(S.d.todos.find(t => t.id === e.dataset.id)), tododone: e => busy(null, () => todoDone(e.dataset.id)), deltodo: e => busy(e, async () => { const x = S.d.todos.find(t => t.id === e.dataset.id); await api('todos/' + x.id, 'DELETE'); closeSheet(); await load(); toast('Reminder deleted', () => busy(null, () => saveTodo(x))); }),
   bankrun: () => { if ($('#voice')) { hands = false; closeVoice(); } bankRun(); }, mtick: e => { const t = S.tick, k = e.dataset.id, h = t.on.has(k); h ? t.on.delete(k) : t.on.add(k); e.setAttribute('aria-checked', !h); buzz(5); tickSum(); }, mdo: e => busy(e, async () => { const t = S.tick, a = t.list.filter(c => t.on.has(c.id)); await many(a, t.status); closeSheet(); }),
-  testall: e => busy(e, async () => toast(await testAll())),  ...shop.A, ...book.A, k_add: e => { hands = false; closeVoice(); book.A.k_phone(e); }, k_show: e => { hands = false; closeVoice(); if (sheet.open) closeSheet(); book.A[e.dataset.v === 'account' ? 'k_go' : 'k_people'](); }, s_show: e => { hands = false; closeVoice(); if (sheet.open) closeSheet(); if (S.tab !== e.dataset.t) goTab(e.dataset.t); if (e.dataset.id) setTimeout(() => shop.ready() && shop.openOne(e.dataset.id), 260); },
+  testall: e => busy(e, async () => toast(await testAll())),  ...shop.A, ...pay.A, ...book.A, pv_show: e => { hands = false; closeVoice(); if (sheet.open) closeSheet(); if (S.tab !== e.dataset.t) goTab(e.dataset.t); if (e.dataset.id) setTimeout(() => pay.ready() && pay.openWorker(e.dataset.id), 260); }, k_add: e => { hands = false; closeVoice(); book.A.k_phone(e); }, k_show: e => { hands = false; closeVoice(); if (sheet.open) closeSheet(); book.A[e.dataset.v === 'account' ? 'k_go' : 'k_people'](); }, s_show: e => { hands = false; closeVoice(); if (sheet.open) closeSheet(); if (S.tab !== e.dataset.t) goTab(e.dataset.t); if (e.dataset.id) setTimeout(() => shop.ready() && shop.openOne(e.dataset.id), 260); },
   usevoice: e => { store.set('cq_voice', e.dataset.v); pickVoice(); A.voicetry(); }, retry: () => { if (sheet.open) closeSheet(); return S.d ? load() : start(); }, forgot: () => gate(S.hello, true),
   tab: e => goTab(e.dataset.t), view: e => { S.view = e.dataset.v; S.q = ''; render(); }, day: e => { S.day = e.dataset.d; render(); },
   mon: e => { buzz(5); const d = new Date(Date.UTC(+S.month.slice(0, 4), +S.month.slice(5) - 1 + +e.dataset.n, 1)).toISOString().slice(0, 10); S.month = d.slice(0, 7); S.day = S.month === today().slice(0, 7) ? today() : d; render(); move($('.cal'), [{ transform: `translateX(${e.dataset.n * 40}px)`, opacity: 0 }, { transform: 'none', opacity: 1 }], 280); },
@@ -848,7 +855,7 @@ const A = {
   deltime: e => { const k = e.dataset.k, s = S.d.settings; if (s.times.length + s.dueTimes.length < 2) return toast('Keep at least one alert time. Add another one first.'); saveSettings({ [k]: s[k].filter(t => t !== e.dataset.v) }); },
   addtime: e => askOne('Add an alert time', 'time', e.dataset.k, 'time', 'Time', e.dataset.k === 'dueTimes' ? '09:00' : '08:00'), addhol: () => askOne('Add a bank holiday', 'hol', '', 'date', 'Date', today()), delhol: e => saveSettings({ holidays: S.d.settings.holidays.filter(d => d !== e.dataset.v) }),
   acct: e => acctForm(e.dataset.id), delacct: e => busy(e, async () => { await api('accounts/' + e.dataset.id, 'DELETE'); closeSheet(); await load(); toast('Account deleted'); }), csv,
-  signout: e => busy(e, async () => { if (S.sub) { await alertsOff(); store.set('cq_off', null); } await api('logout', 'POST', {}); G.wipe(); S.d = null; S.wait = undefined; brain = null; shop.forget(); S.tab = 'home'; closeVoice(); start(); }),
+  signout: e => busy(e, async () => { if (S.sub) { await alertsOff(); store.set('cq_off', null); } await api('logout', 'POST', {}); G.wipe(); S.d = null; S.wait = undefined; brain = null; shop.forget(); pay.forget(); S.tab = 'home'; closeVoice(); start(); }),
   sw: e => {
     buzz(6);
     const k = e.dataset.k, on = e.getAttribute('aria-checked') !== 'true';
@@ -871,7 +878,7 @@ document.addEventListener('click', e => {
 });
 document.addEventListener('input', e => {
   if (e.target.id === 'q') { S.q = e.target.value; $('#res').innerHTML = results(); document.querySelectorAll('[data-a=view]').forEach(b => b.classList.toggle('on', !S.q && b.dataset.v === S.view)); }
-  if (e.target.dataset.i) shop.input(e.target); if (e.target.name === 'due') dueHint();
+  if (e.target.dataset.i) (inPay() ? pay : shop).input(e.target); if (e.target.name === 'due') dueHint();
   const f = e.target.closest('.f.doubt'); if (f) { f.classList.remove('doubt'); f.querySelector('em')?.remove(); }
 });
 document.addEventListener('change', e => {
@@ -954,7 +961,7 @@ async function lift(e) {
   if (q.kind === 'cal' && !stop && Math.abs(q.dx) > 45) A.mon({ dataset: { n: q.dx < 0 ? 1 : -1 } });
   if (q.kind === 'pull') {
     const p = $('#page'), r = $('#ptr'), from = p.style.transform;
-    if (q.go && !stop) { r.classList.add('spin'); p.style.transform = 'translateY(52px)'; move(p, [{ transform: from }, { transform: 'translateY(52px)' }], 220); await Promise.all([load(), inShop() && shop.open(true).catch(() => {}), new Promise(z => setTimeout(z, 500))]); }
+    if (q.go && !stop) { r.classList.add('spin'); p.style.transform = 'translateY(52px)'; move(p, [{ transform: from }, { transform: 'translateY(52px)' }], 220); await Promise.all([load(), inShop() && shop.open(true).catch(() => {}), inPay() && pay.open(true).catch(() => {}), new Promise(z => setTimeout(z, 500))]); }
     const p2 = $('#page'), now = p.style.transform; r.classList.remove('spin'); r.style.opacity = 0; if (p2) { p2.style.transform = ''; move(p2, [{ transform: now }, { transform: 'none' }], 320); }
   }
 }

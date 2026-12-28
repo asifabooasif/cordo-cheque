@@ -8,7 +8,7 @@ export const TITLES = { s_over: 'The shop', s_mine: 'To me', s_all: 'All cheques
 export const ICONS = { chart: '<path d="M4 19h16M6 15l4-5 3 3 5-7"/>', stack: '<rect x="3" y="9" width="18" height="10" rx="2"/><path d="M6 6h12M9 3h6"/>', bank: '<path d="M4 10 12 4l8 6zM6 10v7M10 10v7M14 10v7M18 10v7M4 20h16"/>', back: '<path d="M9 7 4 12l5 5M4 12h11a5 5 0 0 1 0 10h-1"/>', lock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>', out: '<path d="M14 4h6v6M20 4l-9 9M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/>' };
 const MANAGER = 'https://asifabooasif.github.io/LK-PAYMENTS-MANAGE/';
 
-export function makeShop({ S, $, esc, money, ic, note, api, toast, busy, render, goTab, openSheet, closeSheet, chequeForm, setStatus, load, derive, hex, today, listOf, keep, kept, book }) {
+export function makeShop({ S, $, esc, money, ic, note, api, toast, busy, render, goTab, openSheet, closeSheet, chequeForm, setStatus, load, derive, hex, today, listOf, keep, kept, book, unlocked, locked }) {
   const K = { raw: null, lock: null, m: null, cmp: null, view: 'open', q: '', st: 'open', names: null, pick: null, find: '', more: 60 }; let going = false, hidden = 0;
   const sum = a => a.reduce((t, c) => t + c.a, 0), on = () => S.d?.shop, sure = () => K.raw?.ok && K.m;
   const work = () => { if (!K.raw?.ok) { K.m = null; return; } K.m = M.model(K.raw, today()); K.cmp = M.compare(K.m, S.d.cheques); K.by = new Map(K.cmp.rows.filter(r => r.me).map(r => [r.me.id, r])); K.risk = new Set(K.m.shorts.flatMap(x => x.mine.map(c => c.id))); };
@@ -25,7 +25,7 @@ export function makeShop({ S, $, esc, money, ic, note, api, toast, busy, render,
       const err = K.raw?.err; await fetchIt(); if (K.raw && err) K.raw.err = err; draw();
     } catch (e) { if (e.status === 401) throw e; K.fail = e.message; if (!K.raw) draw(); else if (inShop() && !(e.offline && S.off)) toast(e.offline ? 'No internet. Showing the last figures.' : e.message); } finally { going = false; }
   }
-  async function lock(tell) { if (!K.raw?.pin) return; K.raw = K.m = K.cmp = K.names = null; K.lock = null; try { await api('shop/lock', 'POST', {}); } catch {} if (tell) { goTab('home'); toast('Shop locked'); } }
+  async function lock(tell) { if (!K.raw?.pin) return; K.raw = K.m = K.cmp = K.names = null; K.lock = null; locked(); try { await api('shop/lock', 'POST', {}); } catch {} if (tell) { goTab('home'); toast('Shop locked'); } }
   document.addEventListener('visibilitychange', () => { if (document.hidden) hidden = Date.now(); else if (K.raw && hidden && Date.now() - hidden > 5 * 60000 && K.raw.pin) { lock(); if (inShop()) { closeSheet(); render(); open(); } } else if (K.raw && inShop()) open(); });
 
   // ---------- pieces ----------
@@ -35,7 +35,7 @@ export function makeShop({ S, $, esc, money, ic, note, api, toast, busy, render,
   const rows = (a, who, n = 200) => `<div class="list lines">${a.slice(0, n).map(c => row(c, '', who)).join('')}</div>`;
   const tag = r => r.warn.map(w => `<span class="tag ${w[0] === 'missing' ? '' : w[0] === 'dead' || w[0] === 'amount' ? 'bad' : 'warn'}">${esc(w[1])}</span>`).join('') || (r.me ? '<span class="tag ok">In my app</span>' : '');
   const cmpRows = a => `<div class="list lines">${a.slice(0, K.more).map(r => row(r.c, `<span class="tags">${tag(r)}</span>`)).join('')}</div>${a.length > K.more ? `<button class="btn soft" style="margin-top:10px" data-a="s_more">Show more</button>` : ''}`;
-  const sw = tab => `<div class="seg sides" role="tablist"><button role="tab" data-a="tab" data-t="home" class="${tab === 'home' ? 'on' : ''}">My cheques</button><button role="tab" data-a="tab" data-t="s_over" class="${tab !== 'home' ? 'on' : ''}">Shop${on() ? '' : '<small>Soon</small>'}</button></div>`;
+  const sw = tab => `<div class="seg sides" role="tablist"><button role="tab" data-a="tab" data-t="home" class="${tab === 'home' ? 'on' : ''}">My cheques</button><button role="tab" data-a="tab" data-t="s_over" class="${tab === 's' ? 'on' : ''}">Shop${on() ? '' : '<small>Soon</small>'}</button>${on() ? `<button role="tab" data-a="tab" data-t="p_over" class="${tab === 'p' ? 'on' : ''}">Salary</button>` : ''}</div>`;
   const ago = t => { const n = Math.round((Date.now() - t) / 60000); return n < 1 ? 'just now' : n < 60 ? `${n} min ago` : n < 1440 ? `${Math.round(n / 60)} h ago` : L.fmtDate(L.localNow(t).date); };
   const top = (t, sub = '') => `<div class="top"><div><h1>${t}</h1><p class="mut">${sub || `View only. Updated ${ago(K.raw.at)}`}</p></div><button class="cls" data-a="s_sync" aria-label="Update now">${ic('turn')}</button></div>${K.raw.err ? `<div style="margin-bottom:12px">${note('', 'warn', `Could not update just now. Showing the last figures. (Code ${code(K.raw.err)})`)}</div>` : ''}`;
   const manager = `<a class="btn plain" href="${MANAGER}" target="_blank" rel="noopener">${ic('out')}Open the cheque manager</a>`;
@@ -47,7 +47,7 @@ export function makeShop({ S, $, esc, money, ic, note, api, toast, busy, render,
 
   // ---------- before the figures: coming soon, PIN, first read ----------
   const soon = () => `<div class="top"><h1>${TITLES[S.tab]}</h1></div>${sw('s')}<div class="soon"><span class="pi">${ic(NAV.find(n => n[0] === S.tab)[2])}</span><h2>Coming soon</h2></div>`;
-  const gate = () => `<div class="top"><h1>The shop</h1></div>${sw('s')}<form class="card pin" data-f="s_pin"><span class="pi">${ic('lock')}</span><h2>Enter your shop PIN</h2><p class="sm mut">It locks again after 10 minutes.</p>
+  const gate = (t = 'The shop', side = 's') => `<div class="top"><h1>${t}</h1></div>${sw(side)}<form class="card pin" data-f="s_pin"><span class="pi">${ic('lock')}</span><h2>Enter your shop PIN</h2><p class="sm mut">It locks again after 10 minutes.</p>
     <input name="pin" class="inp n" type="password" inputmode="numeric" pattern="[0-9]{4,8}" minlength="4" maxlength="8" autocomplete="off" required aria-label="PIN"><p class="err" role="alert"></p><button class="btn">Open</button><button type="button" class="link" data-a="s_forgot">Forgot PIN</button></form>`;
   const newPin = () => { const has = K.lock || K.raw?.pin; openSheet(has ? 'Shop PIN' : 'Add a shop PIN', `<form data-f="s_reset">${has ? '<label class="f"><span>Your app password</span><input name="pw" type="password" autocomplete="current-password" required></label>' : '<p class="mut">The shop will ask for this PIN each time.</p>'}<label class="f"><span>${has ? 'New ' : ''}PIN (4 to 8 numbers)</span><input name="pin" type="password" inputmode="numeric" pattern="[0-9]{4,8}" minlength="4" maxlength="8" autocomplete="off" ${has ? '' : 'required'}></label><p class="err" role="alert"></p><button class="btn" style="margin-top:14px">Save</button>${has ? '<button type="button" class="btn bad" style="margin-top:10px" data-a="s_nopin">Remove the PIN</button>' : ''}</form>`); };
   // a short code for whoever looks after the app; the owner sees plain words
@@ -122,7 +122,7 @@ export function makeShop({ S, $, esc, money, ic, note, api, toast, busy, render,
     s_fix: e => busy(e, async () => { const r = mineRow(e.dataset.id); await api('cheques/' + r.me.id, 'PUT', { ...r.me, due: r.c.d }); closeSheet(); await load(); toast('Date changed in my cheques.'); }), s_clear: e => busy(e, async () => { const r = mineRow(e.dataset.id); await setStatus(r.me, r.c.s === 'settled' ? 'settled' : 'cleared', { on: r.c.cl || today() }); }),
   };
   const F = {
-    s_pin: async f => { await api('shop/open', 'POST', { key: await pinKey(f.elements.pin.value, K.lock.salt) }); K.lock = null; render(); await open(); },
+    s_pin: async f => { await api('shop/open', 'POST', { key: await pinKey(f.elements.pin.value, K.lock.salt) }); K.lock = null; unlocked(); render(); await open(); render(); },
     s_reset: async f => { const pin = f.elements.pin.value, h = await api('hello'), s = salt(); if (!pin) return err(f, 'Type the new PIN.'); await api('shop/pin', 'POST', { pass: f.elements.pw ? await derive(f.elements.pw.value, h.salt) : '', salt: s, key: await pinKey(f.elements.pin.value, s) }); closeSheet(); K.lock = null; toast('Shop PIN saved.'); await open(); },
   };
   const submit = async f => { try { await F[f.dataset.f](f); } catch (e) { err(f, e.message); if (f.elements?.pin) f.elements.pin.value = ''; } };
@@ -141,5 +141,5 @@ export function makeShop({ S, $, esc, money, ic, note, api, toast, busy, render,
   }
   // the shop's own records of cheques to me, for the scanner to check against
   const records = () => { if (!sure() || !K.raw.me) return []; work(); return K.m.mine.filter(c => c.n && c.a > 0 && L.validDate(c.d) && M.digits(c.n)).map(c => ({ id: c.id, n: c.n, a: c.a, d: c.d, s: c.s, bank: M.realBank(K.m.bank(c.b)?.bn || K.m.bank(c.b)?.n), who: party(), h: M.held(c) ? c.h || 'yes' : '', dead: ['stopped', 'cancelled', 'void', 'bounced', 'reissued'].includes(c.s) ? M.LABEL[c.s] : '' })); };
-  return { records, missing: () => (sure() && K.raw.me && K.cmp ? K.cmp.missing.filter(r => r.c.a > 0).length : 0), page, open, lock, A, submit, input, sw, shopSide, homeNote, flag, onHold, talk, openOne, ready: sure, K, forget: () => { K.raw = K.m = K.cmp = K.names = K.lock = null; } };
+  return { gate, records, missing: () => (sure() && K.raw.me && K.cmp ? K.cmp.missing.filter(r => r.c.a > 0).length : 0), page, open, lock, A, submit, input, sw, shopSide, homeNote, flag, onHold, talk, openOne, ready: sure, K, forget: () => { K.raw = K.m = K.cmp = K.names = K.lock = null; } };
 }
