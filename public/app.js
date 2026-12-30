@@ -125,7 +125,7 @@ function follow(p, quick) { // where an alert, a shortcut or a shared photo lead
   const go = p.get('go'), id = p.get('c'); if (id) { if (byId(id)) openCheque(id); else if (quick) S.want = id; else toast('That cheque is not in the list any more.'); }
   if (go === 'scan') openScan(); else if (go === 'add') chequeForm({ dir: 'in' }); else if (go === 'shared') shared(); else if (go === 'security') security(); else if (ORDER.includes(go)) { S.tab = go; render(); }
   else if (go === 'salary') { S.tab = 'p_over'; render(); pay.open().catch(() => {}); }
-  else if (go === 'shop') { S.tab = p.get('sc') ? 's_mine' : 's_over'; render(); shop.open().then(() => p.get('sc') && shop.ready() && shop.openOne(p.get('sc'))).catch(() => {}); }
+  else if (go === 'shop') { S.tab = 's_over'; render(); shop.open().then(() => p.get('sc') && shop.ready() && shop.openOne(p.get('sc'))).catch(() => {}); }
 }
 async function shared() { // a photo sent here from WhatsApp, Gallery or Files
   try { const c = await caches.open('cq-share'), r = await c.match('/shared'); if (!r) return; const b = await r.blob(); await c.delete('/shared'); if (/^image\//.test(b.type)) return readFile(b); toast('Please share a photo of the cheque.'); } catch { toast('That photo could not be opened.'); }
@@ -315,6 +315,9 @@ function calendar() {
 }
 
 // ---------- alerts and settings ----------
+async function tellSave(v) { // at once on the screen; put back if it could not be saved
+  buzz(6); const was = S.d.tell; S.d.tell = { ...was, ...v }; render(); try { if (!DEMO) S.d.tell = (await api('tell', 'PUT', v)).tell; G.save('cq_last', S.d); } catch (e) { S.d.tell = was; render(); if (e.status === 401) return start(); toast(e.message); }
+}
 const sw = (k, on, title, sub) => `<button class="sw" role="switch" aria-checked="${!!on}" data-a="sw" data-k="${k}"><span><span class="b" style="display:block">${title}</span>${sub ? `<span class="sm mut">${sub}</span>` : ''}</span><i></i></button>`;
 function settings() {
   const s = S.d.settings, now = L.localNow(), nx = L.nextAlert(S.d.cheques, s, now), alive = S.d.alive !== false || Date.now() - (S.d.at || 0) > 120000 || DEMO; // said by the server at the moment it answered, so an old copy can never raise a false alarm
@@ -324,6 +327,11 @@ function settings() {
     : !(S.asked || DEMO) ? '' : note('info', 'bell', `<b>Get alerts on this phone</b><br>They arrive on the lock screen even when the app is closed.<button class="btn" data-a="on">Turn on alerts</button>`)}
   ${alive || S.off ? '' : note('bad', 'warn', `<b>Alerts are paused</b><br>${S.d.beat ? `It last ran ${new Date(S.d.beat).toLocaleString('en-GB', { timeZone: L.TZ })}.` : 'If you just installed the app, wait up to 15 minutes.'} Please contact CORDO if this stays.`)}
   ${S.d.devices.length ? `<div class="card"><h2>Phones with alerts on</h2><ul class="ev" style="margin-top:6px">${S.d.devices.map(d => `<li><span>${esc(d.device)}${S.sub?.endpoint?.endsWith(d.tail) ? ' (this one)' : ''}</span><span class="mut">Added ${L.fmtDate(L.localNow(d.created).date)}</span></li>`).join('')}</ul><button class="btn soft" style="margin-top:10px" data-a="testall">${S.d.devices.length > 1 ? `Send a test to all ${S.d.devices.length}` : 'Send a test'}</button></div>` : ''}
+  ${S.d.shop ? `<div class="card flow"><h2>Instant messages</h2><p class="sm mut">They come by themselves, usually within 2 or 3 minutes, day and night.</p>
+    <div class="fl"><span class="fi s">${ic('list')}</span><span class="w"><span class="b">Shop</span><span class="sm mut">New, approved, cleared, bounced, held or changed cheques, and bank changes</span></span></div>
+    <div class="seg" role="group" aria-label="Shop messages">${[['all', 'Everything'], ['mine', 'Only mine'], ['off', 'Off']].map(([v, t]) => `<button data-a="tellshop" data-v="${v}" class="${(S.d.tell?.shop || 'all') === v ? 'on' : ''}" aria-pressed="${(S.d.tell?.shop || 'all') === v}">${t}</button>`).join('')}</div>
+    <button class="fl sw" role="switch" aria-checked="${S.d.tell?.pay !== false}" data-a="tellpay"><span class="fi p">${ic('cash')}</span><span class="w"><span class="b">Salary</span><span class="sm mut">Paid salaries, loans, advances, workers, pay rates and attendance</span></span><i></i></button></div>` : ''}
+  <div class="sec"><h2>My cheques</h2><span class="sm mut">At the times you set</span></div>
   <div class="card"><h2>When</h2><p class="sm mut" style="margin-top:12px">Days before the due date</p><div class="chips">${[7, 5, 4, 3, 2, 1, 0].map(n => `<button class="chip ${s.days.includes(n) ? 'on' : ''}" aria-pressed="${s.days.includes(n)}" data-a="dayn" data-n="${n}">${n ? n + (n > 1 ? ' days' : ' day') : 'Due day'}</button>`).join('')}</div>
   <p class="sm mut" style="margin-top:16px">Time on each of those days</p>${times('times', s.times)}<p class="sm mut" style="margin-top:16px">Extra alerts on the due day only</p>${times('dueTimes', s.dueTimes)}</div>
   <div class="card"><h2>What</h2>${sw('received', s.received, 'Cheques I received', 'In my hand or deposited')}${sw('given', s.given, 'Cheques I gave on', 'Used to pay a supplier or an expense')}${sw('issued', s.issued, 'My own cheques', 'So money is ready in the account')}${sw('overdue', s.overdue, 'Ask until I mark it', 'Daily reminder for cheques past their date')}</div>
@@ -331,7 +339,7 @@ function settings() {
   ${readerCard()}
   <div class="card"><h2>Voice</h2>${sw('quiet', !store.get('cq_quiet'), 'Speak the answers', 'Turn off to only read them')}<p class="sm mut" style="margin-top:16px">Speed</p><div class="chips">${[[.85, 'Slow'], [1, 'Normal'], [1.15, 'Fast']].map(([v, n]) => `<button class="chip ${(store.get('cq_rate') || 1) === v ? 'on' : ''}" data-a="rate" data-v="${v}">${n}</button>`).join('')}</div><div class="row" style="margin-top:14px"><button class="btn plain" data-a="voicepick">Change voice</button><button class="btn soft" data-a="voicetry">Try it</button></div><p class="sm mut" style="margin-top:12px">Your recording is turned into words on the CORDO server, and is not saved.</p></div>
   <div class="card"><h2>Extra bank holidays</h2><p class="sm mut" style="margin-top:4px">Sri Lanka bank holidays for 2027 are already in. Add any special closing day.</p><div class="chips">${s.holidays.map(d => `<button class="chip on" data-a="delhol" data-v="${d}" aria-label="Remove ${L.fmtDate(d, true)}">${L.fmtDate(d, true)}</button>`).join('')}<button class="chip" data-a="addhol">Add a day</button></div></div>
-  ${S.d.sent.length ? `<div class="card"><h2>Last alerts</h2><ul class="ev" style="margin-top:6px">${S.d.sent.slice(0, 6).map(x => `<li><span>${esc(x.title)}</span><span class="mut" style="white-space:nowrap">${{ sent: 'Sent', wait: 'Sending', failed: 'Failed', gone: 'Phone removed' }[x.state]} ${new Date(x.at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: L.TZ })}</span></li>`).join('')}</ul></div>` : ''}
+  ${S.d.sent.length ? `<div class="card"><h2>Last messages</h2><ul class="ev" style="margin-top:6px">${S.d.sent.slice(0, 10).map(x => `<li><span>${esc(x.title)}${x.body ? `<br><span class="mut">${esc(x.body)}</span>` : ''}</span><span class="mut" style="white-space:nowrap">${{ sent: 'Sent', wait: 'Sending', failed: 'Failed', gone: 'Phone removed' }[x.state]} ${new Date(x.at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: L.TZ })}</span></li>`).join('')}</ul></div>` : ''}
   </div><div class="sec"><h2>My bank accounts</h2><button class="link" data-a="acct">Add</button></div>
   <div class="list">${S.d.accounts.map(a => { const o = S.d.cheques.filter(c => c.accountId === a.id && c.status === 'issued'); return `<button class="it" style="grid-template-columns:1fr auto" data-a="acct" data-id="${a.id}"><span class="w"><span class="b">${esc(a.name)}</span><span class="sm mut">${esc(a.bank)}${a.last4 ? ` ···${esc(a.last4)}` : ''}</span></span><span class="r"><span class="b n">${money(sum(o))}</span><span class="sm mut">${o.length} still to clear</span></span></button>`; }).join('') || '<div class="empty">Add the account you write cheques from.</div>'}</div>
   <div class="sec"><h2>Security</h2></div><div class="list"><button class="it plainrow" data-a="security"><span class="dt in">${ic('shield')}</span><span class="w"><span class="b">Security</span><span class="sm mut">App lock, phones, password</span></span><span class="r mut">${ic('right')}</span></button></div>
@@ -885,6 +893,7 @@ const A = {
   addtime: e => askOne('Add an alert time', 'time', e.dataset.k, 'time', 'Time', e.dataset.k === 'dueTimes' ? '09:00' : '08:00'), addhol: () => askOne('Add a bank holiday', 'hol', '', 'date', 'Date', today()), delhol: e => saveSettings({ holidays: S.d.settings.holidays.filter(d => d !== e.dataset.v) }),
   acct: e => acctForm(e.dataset.id), delacct: e => busy(e, async () => { await api('accounts/' + e.dataset.id, 'DELETE'); closeSheet(); await load(); toast('Account deleted'); }), csv,
   signout: e => busy(e, async () => { if (S.sub) { await alertsOff(); store.set('cq_off', null); } await api('logout', 'POST', {}); G.wipe(); S.d = null; S.wait = undefined; brain = null; shop.forget(); pay.forget(); S.tab = 'home'; closeVoice(); start(); }),
+  tellshop: e => tellSave({ shop: e.dataset.v }), tellpay: e => tellSave({ pay: e.getAttribute('aria-checked') !== 'true' }),
   sw: e => {
     buzz(6);
     const k = e.dataset.k, on = e.getAttribute('aria-checked') !== 'true';

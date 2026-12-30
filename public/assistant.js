@@ -32,6 +32,7 @@ export const GUIDE = [
   ['edit change correct amount date cheque details', 'Open the cheque and tap Edit, or tell me: edit cheque 4521.'],
   ['alert alerts reminder reminders notification notifications remind time times day days before change', 'Open Alerts to choose how many days before, and at what times. You can also tell me: add an alert at 9 am, or remind me 5 days before.'],
   ['alert notification notifications not coming working arrive get turn on enable allow missing', 'Open the app from the Home Screen icon, go to Alerts, and tap Turn on alerts, then Allow. Then send a test. If nothing comes, check that notifications are allowed for Cheques in the phone settings.'],
+  ['instant message messages shop salary alerts choose everything mine', 'Shop and salary changes come by themselves, usually within 2 or 3 minutes. Your own cheques come at the times you set. Open Alerts to choose everything, only my cheques, or off.'],
   ['mute stop alerts one cheque quiet silence', 'To stop the alerts for one cheque only, tell me: turn off alerts for cheque 4521.'],
   ['hide amount amounts lock screen private', 'In Alerts, turn on Hide amounts on the lock screen. Or tell me: hide the amounts.'],
   ['account accounts bank balance add low money', 'In Alerts, under My bank accounts, tap Add. Type the balance too if you want low balance warnings. It does not read your bank, so type it again after deposits.'],
