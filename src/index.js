@@ -3,8 +3,8 @@ import { cleanCheque, cleanSettings, DEFAULT_SETTINGS, NEXT, firstStatus, STATUS
 import { newVapid, sendPush, allowedEndpoint } from './push.js';
 import { askGemini } from './scan.js';
 import { canAssist, hear, understand } from './assist.js';
-import { SHOP_SCHEMA, shopStep, shopQuiet, shopData, shopNames, saveMe, shopAlerts, tidyShop } from './shop.js';
-import { PAY_SCHEMA, payStep, payQuiet, payData, paySlip, payAlerts, tidyPay } from './pay.js';
+import { SHOP_SCHEMA, shopStep, shopQuiet, shopPeek, nightly, shopData, shopNames, saveMe, shopAlerts, tidyShop } from './shop.js';
+import { PAY_SCHEMA, payStep, payQuiet, payPeek, payData, paySlip, payAlerts, tidyPay } from './pay.js';
 
 import { checkEntry, goodPhone } from '../public/book.js';
 import { low } from '../public/shop.js';
@@ -75,14 +75,15 @@ async function toStatus(env, id, b) { // -> the statements that move one cheque 
   return [...(move ? [q(env, 'UPDATE accounts SET balance=balance+? WHERE id=? AND balance IS NOT NULL', move, c.accountId)] : []), q(env, 'UPDATE cheques SET status=?, given_to=?, given_for=?, given_on=?, closed_on=?, updated=? WHERE id=?', to, gt, gf, go, closed, Date.now(), c.id), log(env, c.id, text)];
 }
 
+const tellOf = async env => { const r = Object.fromEntries((await all(env, `SELECT k, v FROM meta WHERE k IN ('tell','shop_me','pay_me')`)).map(x => [x.k, JSON.parse(x.v)])); return { shop: r.shop_me?.alerts === false ? 'off' : 'all', pay: r.pay_me?.alerts !== false, ...r.tell }; }; // which messages the owner wants
 async function state(env, sid) {
-  const [ch, ac, s, vapid, subs, beat, sent, ledger, folk, todos] = await Promise.all([
+  const [tell, ch, ac, s, vapid, subs, beat, sent, ledger, folk, todos] = await Promise.all([ tellOf(env),
     all(env, `SELECT ${COLS} ${FROM} WHERE c.deleted=0 ORDER BY c.due, c.created`), accounts(env), settings(env), getMeta(env, 'vapid'),
     all(env, 'SELECT substr(s.endpoint,-24) AS tail, s.device, s.created, s.ok_at AS okAt, (o.sid=?) AS mine FROM subs s LEFT JOIN sub_owner o ON o.endpoint=s.endpoint ORDER BY s.created DESC', sid), getMeta(env, 'beat'),
     all(env, `SELECT at, payload, state FROM outbox ORDER BY id DESC LIMIT 15`), all(env, 'SELECT id, kind, date, ref, amount, how, note, created FROM ledger ORDER BY date, created LIMIT 5000'), all(env, 'SELECT k, phone FROM people'), all(env, `SELECT id, text, date, time, done FROM todos WHERE done=0 OR done>? ORDER BY date, time LIMIT 300`, Date.now() - 7 * 86400000),
   ]);
-  return { ledger, people: folk, todos, cheques: ch, accounts: ac, settings: s, pushKey: vapid.pub, devices: subs, beat, alive: !!beat && Date.now() - beat < 600000, ai: !!env.GEMINI_API_KEY, talk: canAssist(env), shop: !!env.SHOP_KEY, now: localNow(),
-    sent: sent.map(x => { const p = JSON.parse(x.payload).notification; return { at: x.at, title: p.title, state: x.state }; }) };
+  return { tell, ledger, people: folk, todos, cheques: ch, accounts: ac, settings: s, pushKey: vapid.pub, devices: subs, beat, alive: !!beat && Date.now() - beat < 600000, ai: !!env.GEMINI_API_KEY, talk: canAssist(env), shop: !!env.SHOP_KEY, now: localNow(),
+    sent: sent.map(x => { const p = JSON.parse(x.payload).notification; return { at: x.at, title: p.title, body: p.body, state: x.state }; }) };
 }
 
 // ---------- sign-in ----------
@@ -127,13 +128,15 @@ const openCheques = env => all(env, `SELECT ${COLS} ${FROM} WHERE c.deleted=0 AN
 async function quiet(env, ms) {
   const now = localNow(ms); if (now.time === '03:00') return false;
   const [meta, runs, wait] = (await env.DB.batch([q(env, `SELECT k, v FROM meta WHERE k IN ('schema','origin','settings','shop','shop_me','shop_day','pay','pay_day')`), q(env, 'SELECT slot FROM runs WHERE slot>=?', now.date),
-    q(env, `SELECT EXISTS(SELECT 1 FROM outbox WHERE state='wait' AND next_at<=?1) OR EXISTS(SELECT 1 FROM todos WHERE done=0 AND sent=0 AND date||' '||time<=?2) AS busy, EXISTS(SELECT 1 FROM shop_news WHERE sent=0) AS news`, ms, `${now.date} ${now.time}`), setMeta(env, 'beat', ms)])).map(r => r.results);
+    q(env, `SELECT EXISTS(SELECT 1 FROM outbox WHERE state='wait' AND next_at<=?1) OR EXISTS(SELECT 1 FROM todos WHERE done=0 AND sent=0 AND date||' '||time<=?2) AS busy, EXISTS(SELECT 1 FROM shop_news WHERE sent=0 OR (sent=2 AND ?3)) AS news, EXISTS(SELECT 1 FROM pay_news WHERE sent=0 OR (sent=2 AND ?3)) AS pay`, ms, `${now.date} ${now.time}`, nightly(now.time) ? 0 : 1), setMeta(env, 'beat', ms)])).map(r => r.results);
   const m = Object.fromEntries(meta.map(x => [x.k, x.k === 'schema' ? x.v : JSON.parse(x.v)])); if (m.schema !== VERSION || !m.origin || wait[0].busy) return false;
   const s = cleanSettings(m.settings || DEFAULT_SETTINGS), done = new Set(runs.map(r => r.slot)); if ([...s.times, ...s.dueTimes].some(t => { const late = mins(now.time) - mins(t); return late >= 0 && late <= 360 && !done.has(`${now.date} ${t}`); })) return false;
-  return !env.SHOP_KEY || (shopQuiet(m, ms, s, wait[0].news) && payQuiet(m, ms, s));
+  if (!env.SHOP_KEY) return true; if (!shopQuiet(m, ms, s, wait[0].news) || !payQuiet(m, ms, s, wait[0].pay)) return false;
+  const just = x => ms - (x?.at || 0) < 90000, side = just(m.shop) ? 'pay' : just(m.pay) ? 'shop' : Math.floor(ms / 60000) % 2 ? 'shop' : 'pay'; // one minute the shop, the next the salaries, and right after a routine read the other one: a change is seen within two or three minutes
+  try { return await (side === 'shop' ? shopPeek : payPeek)(env, m, ms) ? side : true; } catch { return true; }
 }
 export async function tick(env, ms) {
-  try { if (await quiet(env, ms)) return; } catch {} // a new database, for example
+  let live = ''; try { const r = await quiet(env, ms); if (r === true) return; live = r || ''; } catch {} // a new database, for example
   await init(env);
   const now = localNow(ms), origin = await getMeta(env, 'origin');
   await setMeta(env, 'beat', ms).run();
@@ -157,10 +160,10 @@ export async function tick(env, ms) {
   await flush(env, ms);
   if (env.SHOP_KEY) try { // the shop link must never be able to hold up the owner's own alerts
     const push = async a => { const [subs, open] = await Promise.all([all(env, 'SELECT endpoint FROM subs'), openCheques(env)]), badge = open.filter(c => c.due <= now.date).length; return subs.map(u => q(env, 'INSERT INTO outbox (at, endpoint, payload, next_at) VALUES (?,?,?,?)', ms, u.endpoint, payload(env, a, origin, badge), ms)); };
-    const did = await shopStep(env, ms); await shopAlerts(env, ms, s, push);
-    if (!did || (!did.full && did.at !== ms && did.tried !== ms)) { await payStep(env, ms); await payAlerts(env, ms, s, push); } // never both reads in one minute
+    const did = live === 'pay' ? null : await shopStep(env, ms, live === 'shop' ? 'live' : 0); if (live !== 'pay') await shopAlerts(env, ms, s, push);
+    const turn = live !== 'shop' && (!did || (!did.full && did.at !== ms && did.tried !== ms)); if (turn) await payStep(env, ms, live === 'pay' ? 'live' : 0); await payAlerts(env, ms, s, push, turn); // never both reads in one minute
   } catch (e) { console.error('shop', e.stack || String(e)); }
-  if (env.SHOP_KEY) await flush(env, ms, 2);
+  if (env.SHOP_KEY) await flush(env, ms, 4);
   if (now.time === '03:00') await env.DB.batch([
     q(env, `DELETE FROM outbox WHERE at<?`, ms - 30 * 86400000), q(env, 'DELETE FROM runs WHERE at<?', ms - 60 * 86400000), q(env, 'DELETE FROM todos WHERE done>0 AND done<?', ms - 90 * 86400000),
     q(env, 'DELETE FROM sessions WHERE created<?', ms - 366 * 86400000), ...tidyShop(env, ms), ...tidyPay(env, ms), ...(await idle(env, ms)), ...tidyLock(env, ms),
@@ -253,7 +256,6 @@ async function api(req, env) {
     if (p === 'shop/pay' && M === 'GET') { if (!env.SHOP_KEY) return json({ off: true }); return new Response(`{"pin":${!!pin},` + (await payData(env)).slice(1), { headers: { 'Content-Type': 'application/json', ...HEAD } }); }
     if (p === 'shop/pay/sync' && M === 'POST') { if (!env.SHOP_KEY) throw new Bad('The salary section is coming soon.', 409); const s = (await payStep(env, Date.now(), (await body()).all ? 2 : 1)) || {}; return json({ ok: !!s.ok, busy: !!s.full && !s.err, no: !!s.no, got: s.full?.got || s.n || 0, err: s.err || '', at: s.at || 0 }); }
     if (p === 'shop/pay/slip' && M === 'GET') { const j = await paySlip(env, url.searchParams.get('id') || ''); if (!j) throw new Bad('That slip was not found.', 404); return new Response(j, { headers: { 'Content-Type': 'application/json', ...HEAD } }); }
-    if (p === 'shop/pay/me' && M === 'PUT') { const alerts = !!(await body()).alerts; await setMeta(env, 'pay_me', { alerts }).run(); return json({ alerts }); }
     throw new Bad('Not found.', 404);
   }
 
@@ -377,6 +379,7 @@ async function api(req, env) {
       q(env, 'INSERT INTO sub_owner (endpoint, sid) VALUES (?1,?2) ON CONFLICT(endpoint) DO UPDATE SET sid=?2', b.endpoint, sid), setMeta(env, 'origin', url.origin)]);
     return json({ ok: true });
   }
+  if (p === 'tell' && M === 'PUT') { const b = await body(), t = await tellOf(env); if (['all', 'mine', 'off'].includes(b.shop)) t.shop = b.shop; if (typeof b.pay === 'boolean') t.pay = b.pay; await setMeta(env, 'tell', t).run(); return json({ tell: t }); }
   if (p === 'push/off' && M === 'POST') { await q(env, 'DELETE FROM subs WHERE endpoint=?', String((await body()).endpoint)).run(); return json({ ok: true }); }
   if (p === 'push/all' && M === 'POST') { // a test to every phone that has alerts on; the first few at once, the rest within minutes
     const subs = await all(env, 'SELECT * FROM subs ORDER BY created DESC'), t = Date.now(); if (!subs.length) throw new Bad('No phone has alerts turned on yet.', 409);
